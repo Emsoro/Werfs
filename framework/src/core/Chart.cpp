@@ -585,6 +585,7 @@ Chart::Chart() {
     slotMaxPoints_ = SlotOf("MaxPoints");
     slotPlotKind_ = SlotOf("PlotKind");
     slotViewportVisible_ = SlotOf("ViewportVisible");
+    slotAxisLeft_ = SlotOf("AxisLeftPadding");
 
     plot_ = std::make_shared<ChartPlot>();
     // The plot is a real child, so the framework's paint order, clip and dirty
@@ -603,7 +604,8 @@ Chart::Chart() {
     for (int slot : {slotSeries_, slotStream_, slotShowFps_, slotAutoFit_, slotDownsample_,
                      slotMaxPoints_, slotPlotKind_, SlotOf("OverlaySeries"), SlotOf("Candles"),
                      SlotOf("BarColor"), SlotOf("LineColor"), SlotOf("CandleUpColor"),
-                     SlotOf("CandleDownColor"), SlotOf("ShowBars"), SlotOf("ShowLine")}) {
+                     SlotOf("CandleDownColor"), SlotOf("ShowBars"), SlotOf("ShowLine"),
+                     slotAxisLeft_}) {
         // RawSlot, not Get<Value>: Get<> goes through the codec table, which has no
         // entry for Value itself.
         if (slot >= 0) OnSlotChanged(slot, RawSlot(slot));
@@ -671,6 +673,9 @@ void Chart::OnSlotChanged(int slot, const Value& value) {
         plot_->SetShowBars(value.type != VType::Bool || value.flag);
     } else if (slot == SlotOf("ShowLine")) {
         plot_->SetShowLine(value.type != VType::Bool || value.flag);
+    } else if (slot == slotAxisLeft_) {
+        paddingLeft_ = value.type == VType::Number ? std::max(0.0, value.num) : 64.0;
+        Invalidate(AffectsMeasure | AffectsRender);
     }
     // ViewportVisible is published BY the chart; a binding writing it back must
     // not kill the paint path's own decision.

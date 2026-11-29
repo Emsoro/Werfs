@@ -12,8 +12,10 @@
 #include "FileDialog.h"
 #include "Image.h"
 #include "Mvvm.h"
+#include "Resources.h"
 #include "SoftwareRender.h"
 #include "StyleTriggers.h"
+#include "TextInput.h"
 #include "Types.h"
 #include "Waml.h"
 #include "Widget.h"
@@ -68,7 +70,22 @@ namespace {
 // ---------------------------------------------------------------------------
 FakeTextService g_fakeText;
 
-void InstallText() { TextSystem::Set(&g_fakeText); }
+class FakeClipboard final : public IClipboardService {
+public:
+    std::wstring GetText() override { return text_; }
+    bool SetText(const std::wstring& text) override {
+        text_ = text;
+        return true;
+    }
+
+private:
+    std::wstring text_;
+} g_fakeClipboard;
+
+void InstallText() {
+    TextSystem::Set(&g_fakeText);
+    ClipboardSystem::Set(&g_fakeClipboard);
+}
 
 std::unique_ptr<CompiledDocument> Compile(const std::string& src, DiagnosticBag& bag) {
     ParseOptions opt;
@@ -84,6 +101,15 @@ std::string SampleWamlPath(const char* name) {
     const size_t slash = source.find_last_of("\\/");
     const std::string dir = slash == std::string::npos ? "." : source.substr(0, slash);
     return dir + "/../samples/basic/" + name;
+}
+
+// Absolute path of a loose file at the repository root. Unlike SampleWamlPath this
+// is meant for ResolveAssetPath, which treats a rooted path as an explicit choice.
+std::string RepoAssetPath(const char* name) {
+    const std::string source = __FILE__;
+    const size_t slash = source.find_last_of("\\/");
+    const std::string dir = slash == std::string::npos ? "." : source.substr(0, slash);
+    return dir + "/../" + name;
 }
 
 // ---------------------------------------------------------------------------
@@ -1238,6 +1264,25 @@ TEST("layout: horizontal stack") {
     CHECK_NEAR(root->Children()[1]->Bounds().x, 14.0f, 0.01);
 }
 
+TEST("layout: StackPanel paints a Background when given one") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile("<Page><StackPanel x:Name=\"panel\" Background=\"Accent\"/></Page>", bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{200, 100});
+    Widget* panel = root->FindByName("panel");
+    CHECK(panel != nullptr);
+    if (!panel) return;
+
+    RecordingPaintContext rec;
+    panel->OnPaint(rec, MakePalette(ThemeKind::Light));
+    CHECK(rec.Text().find("fill ") != std::string::npos);
+    // Accent in the light palette is #0067C0; a panel with no Background draws nothing.
+    CHECK(rec.Text().find("0.000,0.404,0.753,1.000") != std::string::npos);
+}
+
 TEST("layout: border padding") {
     InstallText();
     DiagnosticBag bag;
@@ -1431,6 +1476,120 @@ TEST("input: textbox typing updates two-way source") {
     box->OnKeyDown(KeyBack);
     CHECK(vm->Name.Get() == L"h");
     CHECK_EQ(box->CaretIndex(), size_t(1));
+}
+
+TEST("input: mouse click places textbox caret") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile("<TextBox Text=\"abcdef\"/>", bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    auto* box = dynamic_cast<TextBox*>(root.get());
+    CHECK(box != nullptr);
+    if (!box) return;
+
+    box->ForceLayout(Size{200, 40});
+    box->SetCaretToEnd();
+    CHECK_EQ(box->CaretIndex(), size_t(6));
+
+    // Padding is 10 on the left and each fake Latin glyph is 7.7 DIPs wide.
+    box->OnPointerDown(Point{20, 10});
+    CHECK_EQ(box->CaretIndex(), size_t(1));
+    box->OnPointerDown(Point{190, 10});
+    CHECK_EQ(box->CaretIndex(), size_t(6));
+    box->OnPointerDown(Point{1, 10});
+    CHECK_EQ(box->CaretIndex(), size_t(0));
+}
+
+TEST("input: textbox drag selection and clipboard shortcuts") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile("<TextBox Text=\"abcdef\"/>", bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    auto* box = dynamic_cast<TextBox*>(root.get());
+    CHECK(box != nullptr);
+    if (!box) return;
+    box->ForceLayout(Size{200, 40});
+
+    box->OnPointerDown(Point{20, 10});
+    box->OnPointerMove(Point{50, 10});
+    CHECK_EQ(box->SelectionStart(), size_t(1));
+    CHECK_EQ(box->SelectionEnd(), size_t(5));
+
+    CHECK(box->OnKeyDown('C', ModCtrl));
+    CHECK(g_fakeClipboard.GetText() == L"bcde");
+
+    CHECK(box->OnKeyDown('X', ModCtrl));
+    CHECK(box->Get<std::wstring>(box->SlotOf("Text")) == L"af");
+    CHECK_EQ(box->SelectionStart(), box->SelectionEnd());
+
+    CHECK(box->OnKeyDown('V', ModCtrl));
+    CHECK(box->Get<std::wstring>(box->SlotOf("Text")) == L"abcdef");
+
+    CHECK(box->OnKeyDown('A', ModCtrl));
+    CHECK_EQ(box->SelectionStart(), size_t(0));
+    CHECK_EQ(box->SelectionEnd(), size_t(6));
+    box->OnChar(L'z');
+    CHECK(box->Get<std::wstring>(box->SlotOf("Text")) == L"z");
+}
+
+TEST("input: Shift+arrow extends the selection and Backspace deletes it") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile("<TextBox Text=\"abcdef\"/>", bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    auto* box = dynamic_cast<TextBox*>(root.get());
+    CHECK(box != nullptr);
+    if (!box) return;
+    box->ForceLayout(Size{200, 40});
+
+    // Click into the second character, then grow the selection with the keyboard.
+    box->OnPointerDown(Point{20, 10});
+    box->OnPointerUp(Point{20, 10});
+    CHECK_EQ(box->CaretIndex(), size_t(1));
+    CHECK(box->OnKeyDown(KeyRight, ModShift));
+    CHECK(box->OnKeyDown(KeyRight, ModShift));
+    CHECK_EQ(box->SelectionStart(), size_t(1));
+    CHECK_EQ(box->SelectionEnd(), size_t(3));
+
+    // Backspace removes the whole range, not just one character, and collapses it.
+    CHECK(box->OnKeyDown(KeyBack));
+    CHECK(box->Get<std::wstring>(box->SlotOf("Text")) == L"adef");
+    CHECK_EQ(box->SelectionStart(), box->SelectionEnd());
+}
+
+TEST("textbox: Background and BorderThickness change the painted frame") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile(R"WAML(
+<Page>
+  <TextBox x:Name="plain" Text="x"/>
+  <TextBox x:Name="styled" Text="x" Background="Accent" BorderThickness="3"/>
+</Page>)WAML",
+                       bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{400, 200});
+    Widget* plain = root->FindByName("plain");
+    Widget* styled = root->FindByName("styled");
+    CHECK(plain && styled);
+    if (!plain || !styled) return;
+
+    RecordingPaintContext before;
+    plain->OnPaint(before, MakePalette(ThemeKind::Light));
+    RecordingPaintContext after;
+    styled->OnPaint(after, MakePalette(ThemeKind::Light));
+
+    CHECK(before.Text() != after.Text());
+    CHECK(after.Text().find("w=3.00") != std::string::npos);
+    // Accent in the light palette is #0067C0; the default fill is ControlFill.
+    CHECK(after.Text().find("0.000,0.404,0.753,1.000") != std::string::npos);
 }
 
 TEST("input: Enter inserts a newline only in a multi-line TextBox") {
@@ -2336,6 +2495,34 @@ TEST("scrollviewer: button inside a scrolled page still fires") {
     hit->OnPointerDown(localPt);
     hit->OnPointerUp(localPt);
     CHECK(calls == 2);
+}
+
+TEST("scrollviewer: ShowScrollBar=false hides the track and thumb") {
+    DiagnosticBag bag;
+    auto doc = CompileWaml(
+        "<Page><ScrollViewer ShowScrollBar=\"false\">"
+        "<StackPanel Orientation=\"Vertical\" Height=\"600\">"
+        "<Border Height=\"100\" Width=\"50\" Background=\"Accent\"/>"
+        "</StackPanel></ScrollViewer></Page>",
+        ParseOptions{"svbar.waml"}, bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{400, 200});
+    auto* sv = dynamic_cast<ScrollViewer*>(root->Children()[0].get());
+    CHECK(sv != nullptr);
+    if (!sv) return;
+    CHECK(sv->MaxScroll() > 0.0f);
+
+    // OnPaint draws only the scrollbar: a track and a thumb. Hidden means neither.
+    auto barOps = [&]() {
+        RecordingPaintContext rec;
+        sv->OnPaint(rec, MakePalette(ThemeKind::Light));
+        return rec.OpCount();
+    };
+    CHECK_EQ(barOps(), size_t(0));
+    sv->SetSlotValue(sv->SlotOf("ShowScrollBar"), Value::Bool(true));
+    CHECK_EQ(barOps(), size_t(2));
 }
 
 // ---------------------------------------------------------------------------
@@ -3317,6 +3504,44 @@ TEST("progressbar: value is a 0..1 fraction and is clamped") {
     CHECK(PaintOpCount(b) == half);
 }
 
+TEST("progressbar: Maximum turns a count into a fraction") {
+    DiagnosticBag bag;
+    Widget* b = MakeWidget("ProgressBar", "Value=\"50\" Maximum=\"100\"", bag);
+    CHECK(b != nullptr);
+    if (!b) return;
+
+    // Op counts cannot tell 0.5 from 1.0 -- both draw a track and a fill. Read the
+    // actual fill width so ignoring Maximum (clamp(50, 0, 1) == 1) would fail.
+    auto fillWidth = [](Widget* w) {
+        RecordingPaintContext rec;
+        w->OnPaint(rec, MakePalette(ThemeKind::Light));
+        std::istringstream lines(rec.Text());
+        std::string line;
+        float width = -1.0f;
+        for (int i = 0; i < 2 && std::getline(lines, line); ++i) {
+            if (line.rfind("fillrr ", 0) != 0) continue;
+            std::istringstream nums(line.substr(7));
+            std::string x;
+            std::string y;
+            std::string wText;
+            std::string h;
+            if (nums >> x >> y >> wText >> h) width = std::stof(wText);
+        }
+        return width;
+    };
+
+    const float half = fillWidth(b);
+    CHECK(half > 0.0f);
+    b->SetSlotValue(b->SlotOf("Value"), Value::Number(100));
+    const float full = fillWidth(b);
+    CHECK(full > half * 1.8f); // 50/100 is half of 100/100
+
+    b->SetSlotValue(b->SlotOf("Value"), Value::Number(200));
+    CHECK_NEAR(fillWidth(b), full, 0.01f); // clamped, never past the track
+    b->SetSlotValue(b->SlotOf("Maximum"), Value::Number(0));
+    CHECK_NEAR(fillWidth(b), full, 0.01f); // a zero Maximum must not divide by zero
+}
+
 TEST("progressring: smooth partial chords become two ellipses when full") {
     DiagnosticBag bag;
     Widget* r = MakeWidget("ProgressRing", "Value=\"0\"", bag, Size{200, 200});
@@ -3461,6 +3686,33 @@ TEST("hyperlinkbutton: underlines only while hovered") {
     CHECK(after.Text().find("line") == std::string::npos);
 }
 
+TEST("hyperlinkbutton: ToolTip is hover-only and TextTrimming clips the label") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile(R"WAML(
+<Page><HyperlinkButton x:Name="link" Content="abcdefghij"
+       TextTrimming="CharacterEllipsis" ToolTip="Open docs"/></Page>)WAML",
+                       bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{60, 200}); // narrower than the label, so trimming has to act
+    Widget* link = root->FindByName("link");
+    CHECK(link != nullptr);
+    if (!link) return;
+
+    RecordingPaintContext idle;
+    link->OnPaint(idle, MakePalette(ThemeKind::Light));
+    CHECK(idle.Text().find(test::Narrow(L"\u2026")) != std::string::npos);
+    CHECK(idle.Text().find("abcdefghij") == std::string::npos);
+    CHECK(idle.Text().find("Open docs") == std::string::npos);
+
+    link->OnPointerEnter();
+    RecordingPaintContext hover;
+    link->OnPaint(hover, MakePalette(ThemeKind::Light));
+    CHECK(hover.Text().find("Open docs") != std::string::npos);
+}
+
 TEST("hyperlinkbutton: invokes its command when clicked") {
     DiagnosticBag bag;
     Widget* link = MakeWidget("HyperlinkButton", "Content=\"Docs\"", bag);
@@ -3510,6 +3762,28 @@ TEST("slider: StepFrequency snaps the value to a multiple") {
     // A third of the way is 3.33; a step of 5 must give exactly 0 or 5.
     const float v = s->Get<float>(s->SlotOf("Value"));
     CHECK_NEAR(std::fmod(v, 5.0f), 0.0f, 0.01);
+}
+
+TEST("slider: SmallChange drives the keyboard and disabled sliders ignore input") {
+    DiagnosticBag bag;
+    Widget* s = MakeWidget("Slider",
+                           "Minimum=\"0\" Maximum=\"100\" Value=\"50\" "
+                           "StepFrequency=\"10\" SmallChange=\"2\"",
+                           bag, Size{220, 60});
+    CHECK(s != nullptr);
+    if (!s) return;
+    const int slotValue = s->SlotOf("Value");
+
+    // Without SmallChange the arrow key would use the 10-unit snapping grid.
+    CHECK(s->OnKeyDown(KeyRight));
+    CHECK_NEAR(s->Get<float>(slotValue), 52.0f, 0.01f);
+
+    s->SetSlotValue(s->SlotOf("IsEnabled"), Value::Bool(false));
+    const Rect b = s->Bounds();
+    s->OnPointerDown(Point{b.x + b.w * 0.1f, b.y + b.h * 0.5f});
+    CHECK_NEAR(s->Get<float>(slotValue), 52.0f, 0.01f); // pointer press ignored
+    CHECK(!s->OnKeyDown(KeyLeft));
+    CHECK_NEAR(s->Get<float>(slotValue), 52.0f, 0.01f); // key ignored
 }
 
 TEST("repeatbutton: fires on press, not on release") {
@@ -3699,6 +3973,36 @@ TEST("image: a failed decode falls back to the placeholder") {
     CHECK(rec.Text().find("bitmap") == std::string::npos); // placeholder, not a blit
 }
 
+TEST("svgimage: is registered and paints nothing without a source") {
+    DiagnosticBag bag;
+    Widget* svg = MakeWidget("SvgImage", "Width=\"40\" Height=\"40\" Margin=\"5\"", bag);
+    CHECK(svg != nullptr);
+    if (!svg) return;
+    CHECK_NEAR(svg->DesiredSize().w, 50.0f, 0.01); // 40 content + 10 margin
+    RecordingPaintContext rec;
+    svg->OnPaint(rec, MakePalette(ThemeKind::Light));
+    CHECK(rec.Text().find("bitmap") == std::string::npos);
+}
+
+TEST("svgimage: rasterises a loose SVG file into a bitmap") {
+    DiagnosticBag bag;
+    Widget* svg = MakeWidget("SvgImage", "Width=\"60\" Height=\"60\"", bag);
+    CHECK(svg != nullptr);
+    if (!svg) return;
+    svg->SetSlotValue(svg->SlotOf("Source"), Value::Text(Utf8ToWide(RepoAssetPath("architecture.svg"))));
+    RecordingPaintContext rec;
+    svg->OnPaint(rec, MakePalette(ThemeKind::Light));
+    // EnsureDecoded rasterises every source once at 128x128, then blits through PaintCtx.
+    CHECK(rec.Text().find("128x128") != std::string::npos);
+}
+
+TEST("resources: ResolveAssetPath resolves loose assets and rejects missing ones") {
+    const std::wstring abs = Utf8ToWide(RepoAssetPath("architecture.svg"));
+    CHECK(ResolveAssetPath(abs) == abs);
+    CHECK(ResolveAssetPath(L"").empty());
+    CHECK(ResolveAssetPath(L"C:\\__werfs_missing__\\icon.svg").empty());
+}
+
 TEST("personpicture: initials come from the first two words") {
     CHECK(PersonPicture::Initials(L"Ada Lovelace") == L"AL");
     CHECK(PersonPicture::Initials(L"grace") == L"G");
@@ -3786,6 +4090,56 @@ TEST("textblock: monospace names are recognised, and a normal family is not") {
     CHECK(IsMonospaceFamily(L"Courier New"));
     CHECK(!IsMonospaceFamily(L"Segoe UI"));
     CHECK(!IsMonospaceFamily(L""));
+}
+
+TEST("textblock: TextTrimming clips an overflowing line with an ellipsis") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile(R"WAML(
+<Page>
+  <TextBlock x:Name="plain" Text="abcdefghij" FontSize="20"/>
+  <TextBlock x:Name="trim" Text="abcdefghij" FontSize="20"
+             TextTrimming="CharacterEllipsis"/>
+</Page>)WAML",
+                       bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    // The Page stretches children to its own width, so constrain the page itself:
+    // 10 glyphs at 20px need 110px, which is more than this 100px viewport.
+    root->ForceLayout(Size{100, 200});
+    Widget* plain = root->FindByName("plain");
+    Widget* trim = root->FindByName("trim");
+    CHECK(plain && trim);
+    if (!plain || !trim) return;
+
+    RecordingPaintContext a;
+    plain->OnPaint(a, MakePalette(ThemeKind::Light));
+    RecordingPaintContext b;
+    trim->OnPaint(b, MakePalette(ThemeKind::Light));
+    CHECK(a.Text().find("abcdefghij") != std::string::npos);
+    CHECK(b.Text().find("abcdefghij") == std::string::npos);
+    CHECK(b.Text().find(test::Narrow(L"\u2026")) != std::string::npos);
+}
+
+TEST("textblock: LineHeight overrides the font-derived row height") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile(R"WAML(
+<Page>
+  <TextBlock x:Name="tall" Text="ab" LineHeight="40"/>
+  <TextBlock x:Name="normal" Text="ab"/>
+</Page>)WAML",
+                       bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{300, 200});
+    Widget* tall = root->FindByName("tall");
+    Widget* normal = root->FindByName("normal");
+    CHECK(tall && normal);
+    if (!tall || !normal) return;
+    CHECK(tall->DesiredSize().h > normal->DesiredSize().h + 10.0f);
 }
 
 // ---------------------------------------------------------------------------
@@ -5401,7 +5755,11 @@ TEST("selector: clicking a row sets SelectedIndex") {
     CHECK(row != nullptr);
     if (!row) return;
     const Rect b = row->Bounds();
-    lb->OnPointerDown(Point{b.x + 5, b.y + b.h * 0.5f});
+    const Point screen{b.x + 5, b.y + b.h * 0.5f};
+    // The host dispatches to HitTest's result. A row template must not swallow
+    // the click: the ListBox itself has to receive it.
+    CHECK(root->HitTest(screen) == lb);
+    lb->OnPointerDown(screen);
     CHECK(lb->SelectedIndex() == 1);
 }
 
@@ -5855,6 +6213,31 @@ TEST("chart: the control draws a bounded number of points") {
     chart->SetSlotValue(chart->SlotOf("Downsample"), Value::Enum(0));
     root->PaintTree(rec, MakePalette(ThemeKind::Light));
     CHECK(plot->LastDrawnPoints() == 100000);
+}
+
+TEST("chart: AxisLeftPadding reserves a gutter without moving the right edge") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile("<Chart Height=\"200\" AxisLeftPadding=\"10\"/>", bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    auto* chart = dynamic_cast<Chart*>(root.get());
+    CHECK(chart != nullptr);
+    if (!chart) return;
+    root->ForceLayout(Size{400, 200});
+    ChartPlot* plot = chart->Plot();
+    CHECK(plot != nullptr);
+    if (!plot) return;
+    const Rect narrow = plot->Bounds();
+
+    chart->SetSlotValue(chart->SlotOf("AxisLeftPadding"), Value::Number(160));
+    root->ForceLayout(Size{400, 200});
+    const Rect wide = plot->Bounds();
+
+    CHECK(wide.x > narrow.x + 100.0f);
+    CHECK(wide.w < narrow.w - 100.0f);
+    CHECK_NEAR(wide.x + wide.w, narrow.x + narrow.w, 0.01f);
 }
 
 TEST("chart: bar and area kinds both draw something distinguishable") {

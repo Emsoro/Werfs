@@ -345,6 +345,23 @@ private:
 // round looks like a bug, so the control does not offer the choice. Initials are derived
 // from DisplayName when there is no image, which is what makes an empty avatar still
 // readable.
+// SVG image backed by LunaSVG. The document is rasterised once per Source/SIZE
+// change into a straight-alpha Bitmap, then painted through the normal PaintCtx
+// path so D2D, software and recording backends all work unchanged.
+class SvgImage : public Widget {
+public:
+    Size Measure(const Size& available) override;
+    void OnPaint(PaintCtx& ctx, const ThemePalette& palette) override;
+    void OnSlotChanged(int slot, const Value& value) override;
+
+private:
+    void EnsureDecoded();
+
+    std::shared_ptr<const Bitmap> bitmap_;
+    std::wstring decodedSource_;
+    int decodedSize_ = 0;
+};
+
 class PersonPicture : public Widget {
 public:
     Size Measure(const Size& available) override;
@@ -543,13 +560,15 @@ public:
     void OnPointerUp(const Point& local) override;
     bool OnPointerWheel(float deltaLines) override;
     bool OnKeyDown(int vk) override;
+    bool OnKeyDown(int vk, int modifiers) override;
     bool OnChar(wchar_t ch) override;
     bool Focusable() const override { return true; }
     void SetCaretToEnd();
-    // Test hook: how far the text is scrolled, in DIPs from the first line.
+    // Test hooks: scroll offset, caret and selected range in text indices.
     float ScrollOffsetValue() const { return scrollOffset_; }
-    // Test hook: caret position for assertions.
     size_t CaretIndex() const { return caret_; }
+    size_t SelectionStart() const;
+    size_t SelectionEnd() const;
 
     // --- IME composition ---------------------------------------------------
     //
@@ -598,11 +617,21 @@ private:
     // of the last caret line; y is that line's offset, so the painted caret and
     // the IME candidate window land on the same line in a multi-line box.
     Point CaretPosition() const;
+    // Same layout rule as CaretPosition, parameterised so a mouse click can find
+    // the text index nearest the point without mutating the caret first.
+    Point CaretPositionFor(const std::wstring& text, size_t index) const;
+    void SetCaretFromPoint(const Point& local);
+    void SelectionRange(size_t& start, size_t& end) const;
+    void DeleteSelection();
+    bool CopySelection() const;
+    void PasteText(const std::wstring& text);
     void RepaintWithPreview();
     int slotText_ = -1;
     float scrollOffset_ = 0.0f;
     float lastWrapWidth_ = 0.0f;
     size_t caret_ = 0;
+    size_t selectionAnchor_ = 0;
+    bool draggingSelection_ = false;
     bool pendingAutoScroll_ = false;
     // Sticky follow: AutoScroll=ToEnd follows new text only while the reader has
     // not scrolled away. A wheel/drag off the bottom detaches it; reaching the

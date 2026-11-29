@@ -97,6 +97,7 @@ $ProjectDir = Split-Path -Parent $BuildScript
 $Framework  = Join-Path $ProjectDir 'framework'
 $SamplesRoot = Join-Path $ProjectDir 'samples'
 $IconSourceDir = Join-Path $SamplesRoot 'basic\resources'
+$LunaRoot = Join-Path $ProjectDir 'third_party\lunasvg'
 $SharedSample = Join-Path $SamplesRoot 'shared'
 $SampleHostSource = Join-Path $SharedSample 'SampleHost.cpp'
 
@@ -193,7 +194,7 @@ function Get-VersionPart {
 
 $VersionMajor = Get-VersionPart 'MAJOR' '0'
 $VersionMinor = Get-VersionPart 'MINOR' '14'
-$VersionPatch = Get-VersionPart 'PATCH' '1'
+$VersionPatch = Get-VersionPart 'PATCH' '2'
 $VersionBuild = Get-VersionPart 'BUILD' '0'
 $VersionString = "$VersionMajor.$VersionMinor.$VersionPatch.$VersionBuild"
 
@@ -219,10 +220,16 @@ $Includes = @(
     (Join-Path $Framework 'src\platform')
     (Join-Path $SamplesRoot 'shared')
     (Join-Path $ProjectDir 'tests')
+    (Join-Path $LunaRoot 'include')
+    (Join-Path $LunaRoot 'source')
+    (Join-Path $LunaRoot 'plutovg\include')
+    (Join-Path $LunaRoot 'plutovg\source')
 ) | ForEach-Object { "/I$_" }
 
 $CommonDefs = @(
-    '/DNOMINMAX', '/DWIN32_LEAN_AND_MEAN', '/DUNICODE', '/D_UNICODE'
+    '/DNOMINMAX', '/DWIN32_LEAN_AND_MEAN', '/DUNICODE', '/D_UNICODE',
+    '/DLUNASVG_BUILD', '/DLUNASVG_BUILD_STATIC', '/DLUNASVG_DISABLE_LOAD_SYSTEM_FONTS',
+    '/DPLUTOVG_BUILD', '/DPLUTOVG_BUILD_STATIC', '/DPLUTOVG_DISABLE_FONT_FACE_CACHE_LOAD'
 ) + $VersionDefs + $Includes
 
 $CommonCompile = @(
@@ -261,6 +268,12 @@ $CoreSources = @(
     'src\platform\ImageWin32.cpp'
     'src\platform\TextInputWin32.cpp'
 ) | ForEach-Object { Join-Path $Framework $_ }
+
+$SvgCppSources = @(Get-ChildItem -LiteralPath (Join-Path $LunaRoot 'source') -Filter '*.cpp' -File |
+    ForEach-Object { $_.FullName })
+$SvgCSources = @(Get-ChildItem -LiteralPath (Join-Path $LunaRoot 'plutovg\source') -Filter '*.c' -File |
+    ForEach-Object { $_.FullName })
+$CoreSources = @($CoreSources) + $SvgCppSources + $SvgCSources
 
 $RenderSources = @(Join-Path $Framework 'src\render\D2DRender.cpp')
 
@@ -401,19 +414,38 @@ function Build-Executable {
     foreach ($src in $Sources) {
         $objectFor[$src] = Join-Path $objDir ([System.IO.Path]::GetFileNameWithoutExtension($src) + '.obj')
     }
-    $stale = @()
-    foreach ($src in $Sources) {
+    $cppSources = @($Sources | Where-Object { [IO.Path]::GetExtension($_) -ne '.c' })
+    $cSources = @($Sources | Where-Object { [IO.Path]::GetExtension($_) -eq '.c' })
+    $staleCpp = @()
+    foreach ($src in $cppSources) {
         $obj = $objectFor[$src]
         if ($headersStale -or -not (Test-Path -LiteralPath $obj) -or
             ((Get-Item -LiteralPath $src).LastWriteTimeUtc -gt
              (Get-Item -LiteralPath $obj).LastWriteTimeUtc)) {
-            $stale += $src
+            $staleCpp += $src
+        }
+    }
+    $staleC = @()
+    foreach ($src in $cSources) {
+        $obj = $objectFor[$src]
+        if ($headersStale -or -not (Test-Path -LiteralPath $obj) -or
+            ((Get-Item -LiteralPath $src).LastWriteTimeUtc -gt
+             (Get-Item -LiteralPath $obj).LastWriteTimeUtc)) {
+            $staleC += $src
         }
     }
 
-    if ($stale.Count -gt 0) {
-        Write-Host "    compiling $($stale.Count)/$($Sources.Count) sources" -ForegroundColor DarkGray
-        Invoke-Tool 'cl' ($compileArgs + $stale)
+    $compileArgsC = @('/nologo', '/c', '/TC', '/std:c11', '/utf-8', '/W0', '/MP', '/FS') +
+                    $CommonDefs + $flags + @("/Fo$objDir\", "/Fd$objDir\vc140.pdb")
+    if ($staleCpp.Count -gt 0 -or $staleC.Count -gt 0) {
+        Write-Host "    compiling $($staleCpp.Count + $staleC.Count)/$($Sources.Count) sources" -ForegroundColor DarkGray
+        $lunaSourcePrefix = Join-Path $LunaRoot 'source'
+        $frameworkCpp = @($staleCpp | Where-Object { -not $_.StartsWith($lunaSourcePrefix) })
+        $thirdPartyCpp = @($staleCpp | Where-Object { $_.StartsWith($lunaSourcePrefix) })
+        $compileArgsThird = @($compileArgs | ForEach-Object { if ($_ -eq '/W4') { '/W0' } else { $_ } })
+        if ($frameworkCpp.Count -gt 0) { Invoke-Tool 'cl' ($compileArgs + $frameworkCpp) }
+        if ($thirdPartyCpp.Count -gt 0) { Invoke-Tool 'cl' ($compileArgsThird + $thirdPartyCpp) }
+        if ($staleC.Count -gt 0) { Invoke-Tool 'cl' ($compileArgsC + $staleC) }
         Set-SignatureStamp $compileStamp $signature
     } else {
         Write-Host "    up to date ($($Sources.Count) sources)" -ForegroundColor DarkGray

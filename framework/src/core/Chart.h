@@ -308,6 +308,7 @@ private:
     int slotMaxPoints_ = -1;
     int slotPlotKind_ = -1;
     int slotViewportVisible_ = -1;
+    int slotAxisLeft_ = -1;
 };
 
 } // namespace wui

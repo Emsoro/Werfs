@@ -893,7 +893,7 @@ public:
         if (Widget* hit = content_->HitTest(p)) hit->OnPointerMove(p);
     }
 
-    bool OnKeyDown(int vk, int) override {
+    bool OnKeyDown(int vk, int modifiers) override {
         // Escape closes without asking; the content is a popup's payload, not a document,
         // so there is nothing to lose by dismissing it.
         if (vk == KeyEscape) {
@@ -905,7 +905,7 @@ public:
             // takes the key. That covers a one-input flyout (the common case) without
             // inventing a focus stack the host would have to maintain.
             if (Widget* focus = FirstFocusable(content_)) {
-                if (focus->OnKeyDown(vk)) return true;
+                if (focus->OnKeyDown(vk, modifiers)) return true;
             }
         }
         return false;

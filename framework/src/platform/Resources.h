@@ -73,4 +73,8 @@ std::wstring ModuleVersionField(const wchar_t* field);
 // Path of the current module, for diagnostics ("loaded from <exe>").
 std::wstring ModulePath();
 
+// Resolves a loose runtime asset (avatars, icons) next to the executable or one
+// of its parents, with the current working directory as a last resort.
+std::wstring ResolveAssetPath(const std::wstring& relativePath);
+
 } // namespace wui

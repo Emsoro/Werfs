@@ -61,9 +61,25 @@ public:
     static ITextInputService* Get();
 };
 
+// Clipboard is another platform service: the framework owns selection and the
+// text buffer, while the host owns the system clipboard.
+class IClipboardService {
+public:
+    virtual ~IClipboardService() = default;
+    virtual std::wstring GetText() = 0;
+    virtual bool SetText(const std::wstring& text) = 0;
+};
+
+class ClipboardSystem {
+public:
+    static void Set(IClipboardService* service);
+    static IClipboardService* Get();
+};
+
 // The framework does not depend on Win32, so the platform service is created through this
 // factory: declared here with a void* handle to keep windows.h out of the framework headers,
 // defined in ImageWin32-style platform code.
 ITextInputService* CreateWin32TextInputService(void* hwnd);
+IClipboardService* CreateWin32ClipboardService();
 
 } // namespace wui

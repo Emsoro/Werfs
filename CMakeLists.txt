@@ -12,7 +12,7 @@
 # NOTE: build.ps1 is the primary build path in this environment; CMake is kept
 # in sync for a normal developer machine. See README.md for why.
 cmake_minimum_required(VERSION 3.25)
-project(WamlSpike LANGUAGES CXX)
+project(WamlSpike LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,6 +21,19 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 if(MSVC)
     add_compile_options(/W4 /permissive- /utf-8 /EHsc /Zc:__cplusplus /Zc:preprocessor)
     add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+
+# ---------------------------------------------------------------------------
+# Third-party SVG rasteriser (MIT, vendored from core-ui 1.9.0).
+# ---------------------------------------------------------------------------
+set(LUNASVG_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(PLUTOVG_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(LUNASVG_DISABLE_LOAD_SYSTEM_FONTS ON CACHE BOOL "" FORCE)
+set(PLUTOVG_DISABLE_FONT_FACE_CACHE_LOAD ON CACHE BOOL "" FORCE)
+add_subdirectory(third_party/lunasvg EXCLUDE_FROM_ALL)
+if(MSVC)
+    target_compile_options(lunasvg PRIVATE /W0)
+    target_compile_options(plutovg PRIVATE /W0)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -59,7 +72,7 @@ target_include_directories(wui_framework PUBLIC
     framework/src/render
     framework/src/platform
 )
-target_link_libraries(wui_framework PUBLIC d2d1 dwrite windowscodecs ole32 version)
+target_link_libraries(wui_framework PUBLIC lunasvg d2d1 dwrite windowscodecs ole32 version)
 target_compile_definitions(wui_framework PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
 
 # Optional D2D backend. Separate so headless tools need no GPU stack.

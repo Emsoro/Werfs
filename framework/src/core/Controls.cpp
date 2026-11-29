@@ -4,6 +4,9 @@
 #include "Animation.h" // Ease: the dots' wrap hop uses the same curve as transitions.
 #include "Image.h" // IImageService: the control asks for a decoder, it never decodes.
 #include "Overlay.h"
+#include "Resources.h"
+#include "TextInput.h"
+#include <lunasvg.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -12,6 +15,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
+#include <sstream>
 
 namespace wui {
 
@@ -71,6 +76,33 @@ static std::vector<std::wstring> WrapText(ITextService* svc, const std::wstring&
     return lines;
 }
 
+static std::wstring TrimToWidth(const std::wstring& text, ITextService* svc, float fontSize,
+                                int weight, float maxWidth, const std::wstring& family) {
+    if (!svc || maxWidth <= 0) return text;
+    if (svc->Measure(text, fontSize, weight, family).w <= maxWidth) return text;
+    const std::wstring ellipsis = L"…";
+    if (svc->Measure(ellipsis, fontSize, weight, family).w > maxWidth) return std::wstring();
+    size_t lo = 0;
+    size_t hi = text.size();
+    while (lo < hi) {
+        const size_t mid = (lo + hi + 1) / 2;
+        if (svc->Measure(text.substr(0, mid) + ellipsis, fontSize, weight, family).w <= maxWidth) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return text.substr(0, lo) + ellipsis;
+}
+
+static float EffectiveLineHeight(const Widget& widget, float fontSize, const std::wstring& family) {
+    const int slot = widget.SlotOf("LineHeight");
+    const float requested = slot >= 0 ? widget.Get<float>(slot) : 0.0f;
+    if (requested > 0.0f) return requested;
+    ITextService* svc = TextSystem::Get();
+    return svc ? svc->LineHeight(fontSize, family) : fontSize * 1.33f;
+}
+
 Size TextBlock::Measure(const Size& available) {
     const int slotText = SlotOf("Text");
     const int slotSize = SlotOf("FontSize");
@@ -101,7 +133,7 @@ Size TextBlock::Measure(const Size& available) {
                                     : static_cast<float>(line.size()) * fontSize * 0.55f;
             w = std::max(w, lineW);
         }
-        const float lineH = svc ? svc->LineHeight(fontSize) : fontSize * 1.33f;
+        const float lineH = EffectiveLineHeight(*this, fontSize, family);
         desired_ = Size{w + pad.H() + margin.H(),
                         lineH * static_cast<float>(wrappedLines_.size()) + pad.V() + margin.V()};
         ApplySizeConstraints();
@@ -115,7 +147,8 @@ Size TextBlock::Measure(const Size& available) {
     } else {
         t.w = static_cast<float>(text.size()) * fontSize * 0.55f;
     }
-    desired_ = Size{t.w + pad.H() + margin.H(), std::max(t.h, fontSize * 1.33f) + pad.V() + margin.V()};
+    desired_ = Size{t.w + pad.H() + margin.H(),
+                    std::max(t.h, EffectiveLineHeight(*this, fontSize, family)) + pad.V() + margin.V()};
     ApplySizeConstraints();
     return desired_;
 }
@@ -129,7 +162,7 @@ void TextBlock::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     Rect box{bounds_.x + margin.l + pad.l, bounds_.y + margin.t + pad.t,
              bounds_.w - margin.H() - pad.H(), bounds_.h - margin.V() - pad.V()};
     if (box.w <= 0) return;
-    const std::wstring text = Get<std::wstring>(SlotOf("Text"));
+    std::wstring text = Get<std::wstring>(SlotOf("Text"));
     if (text.empty()) return;
     const Color fg = ResolveColor(Get<Color>(SlotOf("Foreground")), palette);
     const TextAlign align = static_cast<TextAlign>(Get<int>(SlotOf("TextAlignment")));
@@ -137,14 +170,17 @@ void TextBlock::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     const int weight = Get<int>(SlotOf("FontWeight"));
     const std::wstring family = FontFamily();
     if (wrappedLines_.size() > 1) {
-        ITextService* svc = TextSystem::Get();
-        const float lineH = svc ? svc->LineHeight(fontSize, family) : fontSize * 1.33f;
+        const float lineH = EffectiveLineHeight(*this, fontSize, family);
         float y = box.y;
         for (const auto& line : wrappedLines_) {
             ctx.DrawText(line, Rect{box.x, y, box.w, lineH}, fg, fontSize, weight, align, family);
             y += lineH;
         }
         return;
+    }
+    const int trimSlot = SlotOf("TextTrimming");
+    if (trimSlot >= 0 && Get<int>(trimSlot) == 1) {
+        text = TrimToWidth(text, TextSystem::Get(), fontSize, weight, box.w, family);
     }
     ctx.DrawText(text, box, fg, fontSize, weight, align, family);
 }
@@ -292,6 +328,8 @@ void ScrollViewer::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
                         std::max(0.0f, bounds_.h - margin.V())};
     if (viewport.w <= 0 || viewport.h <= 0) return;
     if (maxScroll_ <= 0) return;
+    const int showBar = SlotOf("ShowScrollBar");
+    if (showBar >= 0 && !Get<bool>(showBar)) return;
 
     constexpr float kBarW = 6.0f;
     constexpr float kBarInset = 2.0f;
@@ -559,7 +597,18 @@ void StackPanel::Arrange(const Rect& finalRect) {
     }
 }
 
-void StackPanel::OnPaint(PaintCtx&, const ThemePalette&) { ++PaintCount; }
+void StackPanel::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
+    ++PaintCount;
+    const int bgSlot = SlotOf("Background");
+    if (bgSlot < 0) return;
+    const Color bg = ResolveColor(Get<Color>(bgSlot), palette);
+    if (bg.a <= 0.0f) return;
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const Rect box{bounds_.x + margin.l, bounds_.y + margin.t,
+                   bounds_.w - margin.H(), bounds_.h - margin.V()};
+    if (box.w <= 0 || box.h <= 0) return;
+    ctx.FillRect(box, bg);
+}
 
 // ---------------------------------------------------------------------------
 // Button
@@ -951,16 +1000,135 @@ bool TextBox::OnPointerWheel(float deltaLines) {
     return true; // consumed: the page under the log must not scroll as well
 }
 
+void TextBox::SetCaretFromPoint(const Point& local) {
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const Thickness pad = Get<Thickness>(SlotOf("Padding"));
+    const Rect textBox{bounds_.x + margin.l + pad.l, bounds_.y + margin.t + pad.t,
+                       std::max(0.0f, bounds_.w - margin.H() - pad.H()),
+                       std::max(0.0f, bounds_.h - margin.V() - pad.V())};
+    const float wrapWidth = lastWrapWidth_ > 0.0f
+                                ? lastWrapWidth_
+                                : std::max(0.0f, bounds_.w - margin.H() - pad.H());
+    if (textBox.w <= 0.0f || textBox.h <= 0.0f || wrapWidth <= 0.0f) return;
+
+    const std::wstring display = DisplayText();
+    const float fontSize = Get<float>(SlotOf("FontSize"));
+    ITextService* svc = TextSystem::Get();
+    const float lineH = svc ? svc->LineHeight(fontSize) : fontSize * 1.33f;
+    const float targetX = std::clamp(local.x - textBox.x, 0.0f, wrapWidth);
+    // The painter subtracts scrollOffset_ from the line's content y, so undo that
+    // here: a click on the first visible line of a scrolled log must not land on
+    // the first line of the document.
+    const float targetY = std::max(0.0f, local.y - textBox.y + scrollOffset_);
+    const int targetLine = static_cast<int>(std::floor(targetY / lineH));
+
+    // Caret positions are monotonic in (line, column), so find the largest text
+    // index whose caret is still on an earlier line or at/before the clicked x.
+    // Comparing raw y would be wrong: inside line 0 the caret y is 0 while the
+    // click y is e.g. 4, making every character on that line look "above" it.
+    // Reusing CaretPositionFor keeps clicking, painting and IME placement on the
+    // same wrapping rule.
+    size_t low = 0;
+    size_t high = display.size();
+    while (low < high) {
+        const size_t middle = low + (high - low + 1) / 2;
+        const Point caret = CaretPositionFor(display, middle);
+        const int caretLine = static_cast<int>(std::floor(caret.y / lineH + 0.5f));
+        if (caretLine < targetLine ||
+            (caretLine == targetLine && caret.x <= targetX)) {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    caret_ = low;
+    Invalidate(AffectsRender);
+}
+
+size_t TextBox::SelectionStart() const {
+    size_t start = 0;
+    size_t end = 0;
+    SelectionRange(start, end);
+    return start;
+}
+
+size_t TextBox::SelectionEnd() const {
+    size_t start = 0;
+    size_t end = 0;
+    SelectionRange(start, end);
+    return end;
+}
+
+void TextBox::SelectionRange(size_t& start, size_t& end) const {
+    const size_t length = Get<std::wstring>(SlotOf("Text")).size();
+    const size_t a = std::min(selectionAnchor_, length);
+    const size_t b = std::min(caret_, length);
+    start = std::min(a, b);
+    end = std::max(a, b);
+}
+
+void TextBox::DeleteSelection() {
+    size_t start = 0;
+    size_t end = 0;
+    SelectionRange(start, end);
+    if (start == end) return;
+    CancelComposition();
+    editing_ = Get<std::wstring>(SlotOf("Text"));
+    editing_.erase(start, end - start);
+    caret_ = selectionAnchor_ = start;
+    SetSlotValue(SlotOf("Text"), Value::Text(editing_));
+    RepaintWithPreview();
+}
+
+bool TextBox::CopySelection() const {
+    size_t start = 0;
+    size_t end = 0;
+    SelectionRange(start, end);
+    if (start == end) return false;
+    IClipboardService* clipboard = ClipboardSystem::Get();
+    if (clipboard == nullptr) return false;
+    const std::wstring text = Get<std::wstring>(SlotOf("Text"));
+    return clipboard->SetText(text.substr(start, end - start));
+}
+
+void TextBox::PasteText(const std::wstring& text) {
+    if (text.empty()) return;
+    CancelComposition();
+    editing_ = Get<std::wstring>(SlotOf("Text"));
+    size_t start = 0;
+    size_t end = 0;
+    SelectionRange(start, end);
+    editing_.replace(start, end - start, text);
+    caret_ = selectionAnchor_ = start + text.size();
+    SetSlotValue(SlotOf("Text"), Value::Text(editing_));
+    RepaintWithPreview();
+}
+
 void TextBox::OnPointerDown(const Point& local) {
+    draggingThumb_ = false;
+    draggingSelection_ = false;
     const Thickness margin = Get<Thickness>(SlotOf("Margin"));
     const Thickness pad = Get<Thickness>(SlotOf("Padding"));
     const Rect textBox{bounds_.x + margin.l + pad.l, bounds_.y + margin.t + pad.t,
                        std::max(0.0f, bounds_.w - margin.H() - pad.H()),
                        std::max(0.0f, bounds_.h - margin.V() - pad.V())};
     const float maxScroll = MaxScroll();
-    if (maxScroll <= 0.0f) return;
+    // Scrollbar presses keep their own behaviour; a press anywhere else is the
+    // caret-placement gesture, which was missing -- arrow keys moved the caret
+    // but clicking into the middle of a field did nothing.
+    if (maxScroll <= 0.0f) {
+        SetCaretFromPoint(local);
+        selectionAnchor_ = caret_;
+        draggingSelection_ = true;
+        return;
+    }
     const Rect track = ScrollbarTrack(textBox);
-    if (!track.Contains(local)) return;
+    if (!track.Contains(local)) {
+        SetCaretFromPoint(local);
+        selectionAnchor_ = caret_;
+        draggingSelection_ = true;
+        return;
+    }
     const float thumbH = std::max(kTextThumbMinHeight,
                                   track.h * track.h / (maxScroll + track.h));
     const float thumbY = track.y + (scrollOffset_ / maxScroll) * (track.h - thumbH);
@@ -977,6 +1145,10 @@ void TextBox::OnPointerDown(const Point& local) {
 }
 
 void TextBox::OnPointerMove(const Point& local) {
+    if (draggingSelection_) {
+        SetCaretFromPoint(local);
+        return;
+    }
     if (!draggingThumb_) return;
     const Thickness margin = Get<Thickness>(SlotOf("Margin"));
     const Thickness pad = Get<Thickness>(SlotOf("Padding"));
@@ -994,7 +1166,10 @@ void TextBox::OnPointerMove(const Point& local) {
     UpdateFollowFromScroll();
 }
 
-void TextBox::OnPointerUp(const Point&) { draggingThumb_ = false; }
+void TextBox::OnPointerUp(const Point&) {
+    draggingThumb_ = false;
+    draggingSelection_ = false;
+}
 
 void TextBox::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     ++PaintCount;
@@ -1002,10 +1177,21 @@ void TextBox::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     const Rect box{bounds_.x + margin.l, bounds_.y + margin.t, bounds_.w - margin.H(),
                    bounds_.h - margin.V()};
     if (box.w <= 0 || box.h <= 0) return;
-    ctx.FillRect(box, palette.colors[static_cast<int>(Token::ControlFill)]);
-    ctx.StrokeRect(box, focused_ ? palette.colors[static_cast<int>(Token::Accent)]
-                                 : palette.colors[static_cast<int>(Token::CardBorder)],
-                   focused_ ? 1.5f : 1.0f, 4.0f);
+    const int bgSlot = SlotOf("Background");
+    const Color bg = bgSlot >= 0 ? ResolveColor(Get<Color>(bgSlot), palette)
+                                 : palette.colors[static_cast<int>(Token::ControlFill)];
+    ctx.FillRect(box, bg);
+
+    const int borderSlot = SlotOf("BorderThickness");
+    const Thickness border = borderSlot >= 0 ? Get<Thickness>(borderSlot) : Thickness{1, 1, 1, 1};
+    const float borderWidth = std::max({border.l, border.t, border.r, border.b});
+    if (borderWidth > 0.0f) {
+        const Rect strokeBox = box.Deflate(Thickness{borderWidth * 0.5f, borderWidth * 0.5f,
+                                                      borderWidth * 0.5f, borderWidth * 0.5f});
+        ctx.StrokeRect(strokeBox, focused_ ? palette.colors[static_cast<int>(Token::Accent)]
+                                           : palette.colors[static_cast<int>(Token::CardBorder)],
+                       focused_ ? std::max(1.5f, borderWidth) : borderWidth, 4.0f);
+    }
     const Thickness pad = Get<Thickness>(SlotOf("Padding"));
     const Rect textBox{box.x + pad.l, box.y + pad.t, box.w - pad.H(), box.h - pad.V()};
     const std::wstring text = DisplayText();
@@ -1063,6 +1249,36 @@ void TextBox::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     pendingAutoScroll_ = false;
 
     ctx.PushClip(textBox);
+    const size_t selectionStart = SelectionStart();
+    const size_t selectionEnd = SelectionEnd();
+    if (focused_ && selectionStart < selectionEnd) {
+        const std::wstring display = DisplayText();
+        ITextService* svc = TextSystem::Get();
+        auto lineWidth = [&](const std::wstring& line) {
+            return svc ? svc->Measure(line, fontSize, weight).w
+                       : static_cast<float>(line.size()) * fontSize * 0.55f;
+        };
+        const Point from = CaretPositionFor(display, selectionStart);
+        const Point to = CaretPositionFor(display, selectionEnd);
+        const int firstLine = static_cast<int>(std::floor(from.y / lineH + 0.5f));
+        const int lastLine = static_cast<int>(std::floor(to.y / lineH + 0.5f));
+        float selectionY = textBox.y - scrollOffset_;
+        for (size_t i = 0; i < lines.size(); ++i) {
+            const int lineIndex = static_cast<int>(i);
+            if (lineIndex >= firstLine && lineIndex <= lastLine) {
+                const float x0 = lineIndex == firstLine ? from.x : 0.0f;
+                const float x1 = lineIndex == lastLine ? to.x : lineWidth(lines[i]);
+                const float left = std::min(x0, x1);
+                const float width = std::abs(x1 - x0);
+                if (width > 0.0f) {
+                    const Color accent = palette.colors[static_cast<int>(Token::Accent)];
+                    ctx.FillRect(Rect{textBox.x + left, selectionY, width, lineH},
+                                 Color{accent.r, accent.g, accent.b, 0.35f});
+                }
+            }
+            selectionY += lineH;
+        }
+    }
     float y = textBox.y - scrollOffset_;
     for (const auto& line : lines) {
         if (y + lineH <= textBox.y) { y += lineH; continue; }
@@ -1105,53 +1321,105 @@ Widget* TextBox::HitTest(const Point& p) { return bounds_.Contains(p) ? this : n
 
 void TextBox::SetCaretToEnd() {
     editing_ = Get<std::wstring>(SlotOf("Text"));
-    caret_ = editing_.size();
+    caret_ = selectionAnchor_ = editing_.size();
 }
 
 bool TextBox::OnChar(wchar_t ch) {
     if (ch < 32 && ch != L'\t') return false;
-    // Re-read from the slot for the same reason as OnKeyDown above.
+    DeleteSelection();
+    // Re-read from the slot: a binding can replace Text between two keystrokes.
     editing_ = Get<std::wstring>(SlotOf("Text"));
     if (caret_ > editing_.size()) caret_ = editing_.size();
     editing_.insert(editing_.begin() + static_cast<long>(caret_), ch);
     ++caret_;
+    selectionAnchor_ = caret_;
     SetSlotValue(SlotOf("Text"), Value::Text(editing_));
     return true;
 }
 
-bool TextBox::OnKeyDown(int vk) {
-    // Re-read from the SLOT on every key, not only when the buffer is empty. "Empty" conflates
-    // "never initialised" with "stale", and a value written from outside (a binding, a reset)
-    // is invisible to a buffer refreshed only in the first case -- the same class of bug as
-    // CODE_PLAN §7.27. The slot is the single source of truth here.
+bool TextBox::OnKeyDown(int vk) { return OnKeyDown(vk, 0); }
+
+bool TextBox::OnKeyDown(int vk, int modifiers) {
+    if (modifiers & ModCtrl) {
+        switch (vk) {
+        case 'A':
+        case 'a':
+            CancelComposition();
+            selectionAnchor_ = 0;
+            caret_ = Get<std::wstring>(SlotOf("Text")).size();
+            Invalidate(AffectsRender);
+            return true;
+        case 'C':
+        case 'c':
+            return CopySelection();
+        case 'X':
+        case 'x':
+            if (!CopySelection()) return false;
+            DeleteSelection();
+            return true;
+        case 'V':
+        case 'v': {
+            IClipboardService* clipboard = ClipboardSystem::Get();
+            if (clipboard == nullptr) return false;
+            PasteText(clipboard->GetText());
+            return true;
+        }
+        default:
+            break;
+        }
+    }
+
+    CancelComposition();
+    // Re-read from the SLOT on every key: a binding can replace Text between two
+    // keystrokes, and a stale buffer would resurrect the old value.
     editing_ = Get<std::wstring>(SlotOf("Text"));
     if (caret_ > editing_.size()) caret_ = editing_.size();
+    if (selectionAnchor_ > editing_.size()) selectionAnchor_ = editing_.size();
+    const bool extend = (modifiers & ModShift) != 0;
+    const size_t selectionStart = SelectionStart();
+    const size_t selectionEnd = SelectionEnd();
+
+    auto moveCaret = [&](size_t next) {
+        caret_ = next;
+        if (!extend) selectionAnchor_ = caret_;
+        Invalidate(AffectsRender);
+    };
+
     switch (vk) {
     case KeyLeft:
-        if (caret_ > 0) --caret_;
-        Invalidate(AffectsRender);
+        if (!extend && selectionStart != selectionEnd) {
+            moveCaret(selectionStart);
+        } else {
+            moveCaret(caret_ > 0 ? caret_ - 1 : 0);
+        }
         return true;
     case KeyRight:
-        if (caret_ < editing_.size()) ++caret_;
-        Invalidate(AffectsRender);
+        if (!extend && selectionStart != selectionEnd) {
+            moveCaret(selectionEnd);
+        } else {
+            moveCaret(caret_ < editing_.size() ? caret_ + 1 : editing_.size());
+        }
         return true;
     case KeyHome:
-        caret_ = 0;
-        Invalidate(AffectsRender);
+        moveCaret(0);
         return true;
     case KeyEnd:
-        caret_ = editing_.size();
-        Invalidate(AffectsRender);
+        moveCaret(editing_.size());
         return true;
     case KeyBack:
-        if (caret_ > 0) {
+        if (selectionStart != selectionEnd) {
+            DeleteSelection();
+        } else if (caret_ > 0) {
             editing_.erase(editing_.begin() + static_cast<long>(caret_ - 1));
             --caret_;
+            selectionAnchor_ = caret_;
             SetSlotValue(SlotOf("Text"), Value::Text(editing_));
         }
         return true;
     case KeyDelete:
-        if (caret_ < editing_.size()) {
+        if (selectionStart != selectionEnd) {
+            DeleteSelection();
+        } else if (caret_ < editing_.size()) {
             editing_.erase(editing_.begin() + static_cast<long>(caret_));
             SetSlotValue(SlotOf("Text"), Value::Text(editing_));
         }
@@ -1159,10 +1427,11 @@ bool TextBox::OnKeyDown(int vk) {
     case KeyReturn: {
         const int slotReturn = SlotOf("AcceptsReturn");
         if (slotReturn >= 0 && Get<bool>(slotReturn)) {
-            // WM_CHAR filters out control characters, so Enter is the only way
-            // a document editor can create a new line. Caret stays after it.
+            DeleteSelection();
+            editing_ = Get<std::wstring>(SlotOf("Text"));
             editing_.insert(caret_, L"\n");
             ++caret_;
+            selectionAnchor_ = caret_;
             SetSlotValue(SlotOf("Text"), Value::Text(editing_));
             Invalidate(AffectsMeasure | AffectsRender);
             return true;
@@ -1192,7 +1461,9 @@ void TextBox::RepaintWithPreview() {
     Invalidate(AffectsMeasure | AffectsRender);
 }
 
-Point TextBox::CaretPosition() const {
+Point TextBox::CaretPosition() const { return CaretPositionFor(DisplayText(), caret_); }
+
+Point TextBox::CaretPositionFor(const std::wstring& display, size_t index) const {
     // Lay out the text UP TO the caret with the same splitter and width the painter
     // uses for the whole field. The last display line is the caret's line: its width
     // is the caret's column and its index is the row. Counting only '\n' (the old
@@ -1205,8 +1476,7 @@ Point TextBox::CaretPosition() const {
     const float lineH = svc ? svc->LineHeight(fontSize) : fontSize * 1.33f;
     const float wrapWidth = std::max(0.0f, bounds_.w - margin.H() - pad.H());
 
-    const std::wstring display = DisplayText();
-    const size_t at = std::min(caret_, display.size());
+    const size_t at = std::min(index, display.size());
     const std::vector<std::wstring> lines =
         BuildDisplayLines(display.substr(0, at), svc, lastWrapWidth_ > 0.0f ? lastWrapWidth_
                                                                            : wrapWidth,
@@ -2564,20 +2834,10 @@ void ListBox::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     const Color bg = ResolveColor(Get<Color>(SlotOf("Background")), palette);
     if (bg.a > 0) ctx.FillRect(bounds_, bg);
     const Rect viewport = ViewportRect();
-    ctx.PushClip(viewport);
-    // Selection highlight goes UNDER the row content so text stays readable. On a
-    // virtualized list the row may have left the window, in which case there is
-    // nothing to draw -- the selection is still correct, it is simply elsewhere.
-    if (selectedIndex_ >= 0) {
-        const size_t local = static_cast<size_t>(selectedIndex_) - realizedFirst_;
-        if (local < itemWidgets_.size()) {
-            const Rect row = itemWidgets_[local]->Bounds();
-            const Color accent = palette.colors[static_cast<int>(Token::Accent)];
-            ctx.FillRoundRect(Rect{row.x, row.y - offset_, row.w, row.h}, 4.0f,
-                              Color{accent.r, accent.g, accent.b, 0.18f});
-        }
-    }
-    ctx.PopClip();
+    // Selection highlight is painted in PaintChildrenAt, AFTER the rows. A
+    // template is free to give each row an opaque Background (the Earthvo voice
+    // list does), and a highlight underneath that background is invisible --
+    // which reads as a selection that never happened.
 
     // A virtualised list scrolls inside its own viewport. Without a visible
     // thumb the reader cannot tell where they are when captions exceed a screen.
@@ -2599,31 +2859,39 @@ void ListBox::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
 void ListBox::PaintChildrenAt(PaintCtx& ctx, const ThemePalette& palette, const Point& shift) {
     const Rect viewport = ViewportRect();
     if (viewport.w <= 0 || viewport.h <= 0) return;
-    if (maxScroll_ <= 0) {
-        // Nothing to scroll: skip the clip, which also keeps the non-virtualized
-        // path pixel-identical to what it was before virtualisation existed.
-        Widget::PaintChildrenAt(ctx, palette, shift);
-        return;
+    const Point childShift = maxScroll_ > 0 ? Point{shift.x, shift.y - offset_} : shift;
+    const bool clipped = maxScroll_ > 0;
+    if (clipped) ctx.PushClip(viewport);
+    Widget::PaintChildrenAt(ctx, palette, childShift);
+
+    if (selectedIndex_ >= 0) {
+        const int local = selectedIndex_ - static_cast<int>(realizedFirst_);
+        if (local >= 0 && static_cast<size_t>(local) < itemWidgets_.size()) {
+            const Rect row = itemWidgets_[static_cast<size_t>(local)]->Bounds();
+            const Rect painted{row.x + childShift.x, row.y + childShift.y, row.w, row.h};
+            const Color accent = ResolveColor(palette.colors[static_cast<int>(Token::Accent)],
+                                              palette);
+            ctx.FillRoundRect(painted, 6.0f,
+                              Color{accent.r, accent.g, accent.b, 0.18f});
+            ctx.StrokeRect(painted.Deflate(Thickness{0.75f, 0.75f, 0.75f, 0.75f}),
+                           accent, 1.5f, 6.0f);
+            ctx.FillRect(Rect{painted.x, painted.y + 4.0f, 3.0f,
+                              std::max(0.0f, painted.h - 8.0f)}, accent);
+        }
     }
-    ctx.PushClip(viewport);
-    Widget::PaintChildrenAt(ctx, palette, Point{shift.x, shift.y - offset_});
-    ctx.PopClip();
+    if (clipped) ctx.PopClip();
 }
 
 Widget* ListBox::HitTest(const Point& p) {
     const Rect viewport = ViewportRect();
     if (!viewport.Contains(p)) return nullptr;
 
-    // Rows live at content coordinates, so a point in screen space has to move
-    // DOWN by the scroll amount before descending -- exactly the inverse of what
-    // PaintChildrenAt does going up.
-    const Point inContent{p.x, p.y + offset_};
-    for (auto it = itemWidgets_.rbegin(); it != itemWidgets_.rend(); ++it) {
-        if (Widget* hit = (*it)->HitTest(inContent)) return hit;
-    }
-    // Inside the viewport but between/after the rows: claim it, so a click in the
-    // empty area past the last row does not fall through to whatever is behind the
-    // list -- and so the wheel over blank space still reaches this scroller.
+    // Claim every point inside the viewport. Rows are drawn by this control and
+    // their selection is handled HERE, not by the template widgets. Returning a
+    // TextBlock/Border from the template made the host dispatch WM_LBUTTONDOWN to
+    // that leaf, so OnPointerDown never reached the ListBox and a row needed
+    // several clicks (only gaps between rows worked). Interactive controls inside
+    // a row are not supported; a ListBox selection is a property of the row.
     return this;
 }
 
@@ -4347,13 +4615,18 @@ void ProgressBar::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
                      std::max(0.0f, bounds_.h - margin.V())};
     if (track.w <= 0 || track.h <= 0) return;
 
-    const Color trackColor = palette.colors[static_cast<int>(Token::ControlFill)];
+    const int bgSlot = SlotOf("Background");
+    const Color trackColor = bgSlot >= 0 ? ResolveColor(Get<Color>(bgSlot), palette)
+                                         : palette.colors[static_cast<int>(Token::ControlFill)];
     ctx.FillRoundRect(track, track.h * 0.5f, trackColor);
 
     const float value = Get<float>(SlotOf("Value"));
-    // Clamped, not trusted: a ViewModel that briefly reports 1.2 must not paint
-    // outside its own track and cover the neighbouring control.
-    const float fraction = std::clamp(value, 0.0f, 1.0f);
+    const int maxSlot = SlotOf("Maximum");
+    const float maximum = maxSlot >= 0 ? Get<float>(maxSlot) : 1.0f;
+    const float divisor = maximum > 0.0f ? maximum : 1.0f;
+    // Clamped, not trusted: a ViewModel that briefly reports a value above the
+    // maximum must not paint outside its own track.
+    const float fraction = std::clamp(value / divisor, 0.0f, 1.0f);
     if (fraction <= 0.0f) return;
     const Color fill = ResolveColor(Get<Color>(SlotOf("Foreground")), palette);
     const float w = track.w * fraction;
@@ -5031,20 +5304,45 @@ void HyperlinkButton::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     if (!enabled) fg = palette.colors[static_cast<int>(Token::TextDisabled)];
 
     const float fontSize = Get<float>(SlotOf("FontSize"));
-    ctx.DrawText(Get<std::wstring>(SlotOf("Content")), box, fg, fontSize, WeightNormal,
-                 TextAlign::Left);
+    std::wstring content = Get<std::wstring>(SlotOf("Content"));
+    const int trimSlot = SlotOf("TextTrimming");
+    if (trimSlot >= 0 && Get<int>(trimSlot) == 1) {
+        content = TrimToWidth(content, TextSystem::Get(), fontSize, WeightNormal, box.w, L"");
+    }
+    ctx.DrawText(content, box, fg, fontSize, WeightNormal, TextAlign::Left);
     // Underline on hover and while focused, not always: a permanent underline makes a
     // page of links look like a wall of rules, and the accent colour already carries
     // the affordance.
     if ((hovered_ || focused_) && enabled) {
         const float lineH = TextSystem::Get() ? TextSystem::Get()->LineHeight(fontSize)
                                               : fontSize * 1.33f;
-        float textW = static_cast<float>(Get<std::wstring>(SlotOf("Content")).size()) * fontSize * 0.55f;
+        float textW = static_cast<float>(content.size()) * fontSize * 0.55f;
         if (ITextService* svc = TextSystem::Get()) {
-            textW = svc->Measure(Get<std::wstring>(SlotOf("Content")), fontSize, WeightNormal).w;
+            textW = svc->Measure(content, fontSize, WeightNormal).w;
         }
         const float y = box.y + (box.h - lineH) * 0.5f + lineH - 1.0f;
         ctx.DrawLine(Point{box.x, y}, Point{box.x + std::min(textW, box.w), y}, fg, 1.0f);
+
+        // ToolTip is hover-only decoration on the link itself. The link keeps
+        // its own hit testing, so the bubble can never swallow a click.
+        const int tipSlot = SlotOf("ToolTip");
+        const std::wstring tip = tipSlot >= 0 ? Get<std::wstring>(tipSlot) : std::wstring();
+        if (!tip.empty()) {
+            constexpr float tipFont = 11.0f;
+            constexpr float padX = 8.0f;
+            constexpr float padY = 4.0f;
+            ITextService* svc = TextSystem::Get();
+            const float tipTextW = svc ? svc->Measure(tip, tipFont, WeightNormal).w
+                                       : static_cast<float>(tip.size()) * tipFont * 0.55f;
+            const float tipLineH = svc ? svc->LineHeight(tipFont) : tipFont * 1.33f;
+            const float w = std::min(tipTextW + padX * 2.0f, 520.0f);
+            const float h = tipLineH + padY * 2.0f;
+            const Rect bubble{std::max(0.0f, box.x + box.w - w), box.y + box.h + 2.0f, w, h};
+            ctx.FillRoundRect(bubble, 4.0f, palette.colors[static_cast<int>(Token::CardBackground)]);
+            ctx.StrokeRect(bubble, palette.colors[static_cast<int>(Token::CardBorder)], 1.0f, 4.0f);
+            ctx.DrawText(tip, bubble, palette.colors[static_cast<int>(Token::TextPrimary)],
+                         tipFont, WeightNormal, TextAlign::Center);
+        }
     }
 }
 
@@ -5178,6 +5476,7 @@ void Slider::SetFromX(float x) {
 }
 
 void Slider::OnPointerDown(const Point& local) {
+    if (!Get<bool>(SlotOf("IsEnabled"))) return;
     dragging_ = true;
     SetFromX(local.x);
 }
@@ -5193,9 +5492,7 @@ void Slider::OnPointerUp(const Point& local) {
 }
 
 bool Slider::OnKeyDown(int vk) {
-    const float step = Get<float>(SlotOf("StepFrequency")) > 0
-                           ? Get<float>(SlotOf("StepFrequency"))
-                           : std::max(1.0f, (Get<float>(SlotOf("Maximum")) - Get<float>(SlotOf("Minimum"))) / 20.0f);
+    if (!Get<bool>(SlotOf("IsEnabled"))) return false;
     if (vk == KeyLeft) {
         Step(-1);
         return true;
@@ -5212,14 +5509,15 @@ bool Slider::OnKeyDown(int vk) {
         SetSlotValue(SlotOf("Value"), Value::Number(Get<float>(SlotOf("Maximum"))), true);
         return true;
     }
-    (void)step;
     return false;
 }
 
 void Slider::Step(int direction) {
-    const float step = Get<float>(SlotOf("StepFrequency")) > 0
-                           ? Get<float>(SlotOf("StepFrequency"))
-                           : std::max(1.0f, (Get<float>(SlotOf("Maximum")) - Get<float>(SlotOf("Minimum"))) / 20.0f);
+    const float small = Get<float>(SlotOf("SmallChange"));
+    const float snap = Get<float>(SlotOf("StepFrequency"));
+    const float step = small > 0.0f ? small
+                       : snap > 0.0f ? snap
+                       : std::max(1.0f, (Get<float>(SlotOf("Maximum")) - Get<float>(SlotOf("Minimum"))) / 20.0f);
     const float value = Get<float>(SlotOf("Value")) + step * static_cast<float>(direction);
     SetSlotValue(SlotOf("Value"),
                  Value::Number(std::clamp(value, Get<float>(SlotOf("Minimum")),
@@ -5627,6 +5925,86 @@ namespace {
 // than an invisible hole, and it needs no asset.
 constexpr float kImagePlaceholder = 48.0f;
 } // namespace
+
+void SvgImage::EnsureDecoded() {
+    constexpr int kRasterSize = 128;
+    const std::wstring source = Get<std::wstring>(SlotOf("Source"));
+    if (source == decodedSource_ && decodedSize_ == kRasterSize && bitmap_) return;
+    decodedSource_ = source;
+    decodedSize_ = kRasterSize;
+    bitmap_.reset();
+    if (source.empty()) return;
+
+    std::unique_ptr<lunasvg::Document> document;
+    if (source.rfind(L"res:svg/", 0) == 0) {
+        const int id = std::wcstol(source.substr(8).c_str(), nullptr, 10);
+        WamlLoadResult payload = LoadWamlResource(L"SVG", id);
+        if (payload.ok) document = lunasvg::Document::loadFromData(payload.text);
+    } else {
+        const std::wstring path = ResolveAssetPath(source);
+        if (!path.empty()) document = lunasvg::Document::loadFromFile(WideToUtf8(path));
+    }
+    if (!document) return;
+    lunasvg::Bitmap rendered = document->renderToBitmap(kRasterSize, kRasterSize, 0x00000000);
+    if (rendered.isNull() || rendered.width() <= 0 || rendered.height() <= 0) return;
+
+    auto result = std::make_shared<Bitmap>();
+    result->width = rendered.width();
+    result->height = rendered.height();
+    result->pixels.resize(static_cast<size_t>(result->width) * result->height);
+    const uint8_t* src = rendered.data();
+    const int stride = rendered.stride();
+    for (int y = 0; y < result->height; ++y) {
+        const auto* row = reinterpret_cast<const uint32_t*>(src + static_cast<size_t>(y) * stride);
+        for (int x = 0; x < result->width; ++x) {
+            const uint32_t premultiplied = row[x];
+            const uint32_t a = (premultiplied >> 24) & 0xFF;
+            uint32_t out = 0;
+            if (a != 0) {
+                const auto straight = [a](uint32_t value) {
+                    return std::min<uint32_t>(255, value * 255 / a);
+                };
+                const uint32_t r = straight((premultiplied >> 16) & 0xFF);
+                const uint32_t g = straight((premultiplied >> 8) & 0xFF);
+                const uint32_t b = straight(premultiplied & 0xFF);
+                out = (a << 24) | (r << 16) | (g << 8) | b;
+            }
+            result->pixels[static_cast<size_t>(y) * result->width + x] = out;
+        }
+    }
+    bitmap_ = result;
+}
+
+void SvgImage::OnSlotChanged(int slot, const Value& value) {
+    Widget::OnSlotChanged(slot, value);
+    if (slot == SlotOf("Source")) {
+        decodedSource_.clear();
+        decodedSize_ = 0;
+        bitmap_.reset();
+    }
+}
+
+Size SvgImage::Measure(const Size&) {
+    EnsureDecoded();
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const float w = Get<float>(SlotOf("Width"));
+    const float h = Get<float>(SlotOf("Height"));
+    const float side = 30.0f;
+    desired_ = Size{(w > 0 ? w : side) + margin.H(), (h > 0 ? h : side) + margin.V()};
+    ApplySizeConstraints();
+    return desired_;
+}
+
+void SvgImage::OnPaint(PaintCtx& ctx, const ThemePalette&) {
+    EnsureDecoded();
+    if (!bitmap_) return;
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const Rect box{bounds_.x + margin.l, bounds_.y + margin.t,
+                   std::max(0.0f, bounds_.w - margin.H()),
+                   std::max(0.0f, bounds_.h - margin.V())};
+    if (box.w <= 0 || box.h <= 0) return;
+    ctx.DrawBitmap(bitmap_.get(), box, nullptr);
+}
 
 void Image::EnsureDecoded() {
     const std::wstring source = Get<std::wstring>(SlotOf("Source"));

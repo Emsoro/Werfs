@@ -166,6 +166,8 @@ void TypeRegistry::RegisterBuiltins() {
         // Wrap makes the block size to the width it is given instead of to its
         // text, which is what long prose paragraphs need.
         t->EnumProp("TextWrapping", {"NoWrap", "Wrap"}, 0, AffectsMeasure);
+        t->EnumProp("TextTrimming", {"None", "CharacterEllipsis"}, 0, AffectsRender);
+        t->Prop("LineHeight", VType::Number, Value::Number(0), AffectsMeasure | AffectsRender);
         add(t);
     }
     {
@@ -200,6 +202,9 @@ void TypeRegistry::RegisterBuiltins() {
         t->EnumProp("Orientation", {"Vertical", "Horizontal"}, 0, AffectsMeasure);
         t->Prop("Spacing", VType::Number, Value::Number(0), AffectsMeasure);
         t->Prop("Padding", VType::Thickness, Value::MakeThickness(Thickness{}), AffectsMeasure);
+        t->Prop("Background", VType::Color,
+                Value::MakeColor(Color{0, 0, 0, 0, Token::None}), AffectsRender,
+                BindingMode::OneWay, true, true);
         add(t);
     }
     {
@@ -275,6 +280,11 @@ void TypeRegistry::RegisterBuiltins() {
         t->Prop("FontSize", VType::Number, Value::Number(14), AffectsMeasure);
         t->Prop("Foreground", VType::Color, Value::MakeColor(Color{0, 0, 0, 1, Token::TextPrimary}),
                 AffectsRender, BindingMode::OneWay, true, true);
+        t->Prop("Background", VType::Color,
+                Value::MakeColor(Color{0, 0, 0, 1, Token::ControlFill}), AffectsRender,
+                BindingMode::OneWay, true, true);
+        t->Prop("BorderThickness", VType::Thickness, Value::MakeThickness(Thickness{1, 1, 1, 1}),
+                AffectsRender);
         t->Prop("Padding", VType::Thickness, Value::MakeThickness(Thickness{10, 6, 10, 6}),
                 AffectsMeasure);
         t->Prop("MinWidth", VType::Number, Value::Number(160), AffectsMeasure);
@@ -459,6 +469,7 @@ void TypeRegistry::RegisterBuiltins() {
         t->Prop("Padding", VType::Thickness, Value::MakeThickness(Thickness{}), AffectsMeasure);
         t->Prop("Background", VType::Color, Value::MakeColor(Color{0, 0, 0, 0, Token::None}),
                 AffectsRender, BindingMode::OneWay, true, true);
+        t->Prop("ShowScrollBar", VType::Bool, Value::Bool(true), AffectsRender);
         add(t);
     }
     {
@@ -625,10 +636,13 @@ void TypeRegistry::RegisterBuiltins() {
         auto t = std::make_shared<TypeInfo>("wui/ProgressBar", ContentModel::None,
                                             []() -> WidgetPtr { return std::make_shared<ProgressBar>(); });
         AddLayoutProps(*t);
-        // Value is a FRACTION (0..1), not a count: a bar has no idea what it measures,
-        // so the caller divides once instead of every control inventing a
-        // Minimum/Maximum/Value triple that nothing else shares.
+        // Value defaults to a FRACTION (0..1). Maximum exists for markup that prefers
+        // a 0..100 count; the control divides by it when painting.
         t->Prop("Value", VType::Number, Value::Number(0), AffectsRender);
+        t->Prop("Maximum", VType::Number, Value::Number(1), AffectsRender);
+        t->Prop("Background", VType::Color,
+                Value::MakeColor(Color{0, 0, 0, 1, Token::ControlFill}), AffectsRender,
+                BindingMode::OneWay, true, true);
         t->Prop("Foreground", VType::Color,
                 Value::MakeColor(Color{0, 0, 0, 1, Token::Accent}), AffectsRender, BindingMode::OneWay,
                 true, true);
@@ -785,6 +799,8 @@ void TypeRegistry::RegisterBuiltins() {
         t->SetContentProperty("Content");
         AddLayoutProps(*t);
         t->Prop("Content", VType::Text, Value::Text(L"Link"), AffectsMeasure);
+        t->EnumProp("TextTrimming", {"None", "CharacterEllipsis"}, 0, AffectsRender);
+        t->Prop("ToolTip", VType::Text, Value::Text(L""), 0);
         t->Prop("Command", VType::Ref, Value::Null(), AffectsRender, BindingMode::OneWay);
         t->Prop("IsEnabled", VType::Bool, Value::Bool(true), AffectsRender);
         t->Prop("FontSize", VType::Number, Value::Number(14), AffectsMeasure);
@@ -804,6 +820,8 @@ void TypeRegistry::RegisterBuiltins() {
         t->Prop("Value", VType::Number, Value::Number(0), AffectsRender, BindingMode::TwoWay);
         // 0 means "no snapping"; a slider bound to a frequency list sets one.
         t->Prop("StepFrequency", VType::Number, Value::Number(0), AffectsRender);
+        // SmallChange is the keyboard arrow step; StepFrequency remains the snapping grid.
+        t->Prop("SmallChange", VType::Number, Value::Number(0), AffectsRender);
         t->Prop("IsEnabled", VType::Bool, Value::Bool(true), AffectsRender);
         add(t);
     }
@@ -899,6 +917,13 @@ void TypeRegistry::RegisterBuiltins() {
         // 0 = Uniform (keep the aspect ratio), 1 = Fill (stretch). The default keeps the
         // ratio because a squashed photo is the most visible layout bug a picture can have.
         t->EnumProp("Stretch", {"Uniform", "Fill", "None"}, 0, AffectsMeasure);
+        add(t);
+    }
+    {
+        auto t = std::make_shared<TypeInfo>("wui/SvgImage", ContentModel::None,
+                                            []() -> WidgetPtr { return std::make_shared<SvgImage>(); });
+        AddLayoutProps(*t);
+        t->Prop("Source", VType::Text, Value::Text(L""), AffectsMeasure | AffectsRender);
         add(t);
     }
     {
@@ -1029,6 +1054,10 @@ void TypeRegistry::RegisterBuiltins() {
                 AffectsRender, BindingMode::OneWay, true, true);
         t->Prop("ShowBars", VType::Bool, Value::Bool(true), AffectsRender);
         t->Prop("ShowLine", VType::Bool, Value::Bool(true), AffectsRender);
+        // Left gutter reserved for y-axis labels. Smaller values move the 0 axis
+        // left; the default keeps the existing chart layout unchanged.
+        t->Prop("AxisLeftPadding", VType::Number, Value::Number(64),
+                AffectsMeasure | AffectsRender);
         // Published by the control from its ScrollViewer-aware paint path. No
         // AffectsRender flag: writing it during paint must not invalidate the tree.
         t->Prop("ViewportVisible", VType::Bool, Value::Bool(true), 0, BindingMode::TwoWay);

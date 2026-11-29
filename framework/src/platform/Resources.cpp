@@ -221,6 +221,30 @@ std::string ResolveWamlPath(const std::string& relativePath) {
     return FileExists(relativePath) ? relativePath : std::string();
 }
 
+std::wstring ResolveAssetPath(const std::wstring& relativePath) {
+    if (relativePath.empty()) return {};
+    const std::string narrow = WideToUtf8(relativePath);
+    const bool absolute = relativePath.size() > 1 &&
+                          (relativePath[1] == L':' || relativePath[0] == L'\\');
+    if (absolute) return FileExists(narrow) ? relativePath : std::wstring();
+
+    std::vector<std::wstring> dirs;
+    const std::wstring env = EnvDir(L"WUI_ASSET_DIR");
+    if (!env.empty()) dirs.push_back(env);
+    std::wstring dir = DirectoryOf(ModulePath());
+    for (int depth = 0; depth < 6 && !dir.empty(); ++depth) {
+        dirs.push_back(dir);
+        const std::wstring parent = ParentOf(dir);
+        if (parent == dir) break;
+        dir = parent;
+    }
+    for (const auto& candidateDir : dirs) {
+        const std::string candidate = JoinPath(candidateDir, narrow);
+        if (FileExists(candidate)) return Utf8ToWide(candidate);
+    }
+    return FileExists(narrow) ? relativePath : std::wstring();
+}
+
 WamlLoadResult LoadWaml(const wchar_t* typeName, int id, const std::string& relativePath) {
     const bool looseBuild = PrefersLooseWamlFiles();
     const bool forcedDir = !EnvDir(L"WUI_WAML_DIR").empty();

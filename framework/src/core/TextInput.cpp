@@ -8,10 +8,15 @@ namespace {
 // framework only borrows it. No ownership here on purpose -- a test installs one on the
 // stack and the host installs one for the life of the window.
 ITextInputService* g_service = nullptr;
+IClipboardService* g_clipboard = nullptr;
 } // namespace
 
 void TextInputSystem::Set(ITextInputService* service) { g_service = service; }
 
 ITextInputService* TextInputSystem::Get() { return g_service; }
+
+void ClipboardSystem::Set(IClipboardService* service) { g_clipboard = service; }
+
+IClipboardService* ClipboardSystem::Get() { return g_clipboard; }
 
 } // namespace wui

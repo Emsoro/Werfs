@@ -486,6 +486,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         // only be positioned once a window exists, and a composition that starts before this
         // would have nowhere to go.
         TextInputSystem::Set(CreateWin32TextInputService(hwnd));
+        ClipboardSystem::Set(CreateWin32ClipboardService());
         return 0;
 
     case WM_TIMER:
@@ -576,7 +577,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
-        UpdateHover(hwnd, Hit(g.root.get(), x, y), x, y);
+        Widget* hit = Hit(g.root.get(), x, y);
+        // Mouse is captured by the widget that received the press. A drag that
+        // leaves that widget must still reach it (text selection, slider thumb),
+        // otherwise selection stops at the field edge.
+        WidgetPtr pressed = Lock(g.pressed);
+        if (pressed && pressed.get() != hit) {
+            pressed->OnPointerMove(pressed->ToLocal(LocalPoint(pressed.get(), x, y)));
+        }
+        UpdateHover(hwnd, hit, x, y);
         return 0;
     }
 
@@ -688,7 +697,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         // The focused control gets the key first, so Ctrl+A inside a TextBox is
         // text selection rather than a menu shortcut. Only an unhandled key falls
         // through to the accelerator table.
-        if (focused && focused->OnKeyDown(static_cast<int>(wp))) {
+        if (focused && focused->OnKeyDown(static_cast<int>(wp), g.modifiers)) {
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }

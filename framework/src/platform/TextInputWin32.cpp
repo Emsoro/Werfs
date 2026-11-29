@@ -20,6 +20,7 @@
 #include <windows.h>
 #include <imm.h>
 
+#include <cstring>
 #include <string>
 
 #pragma comment(lib, "imm32.lib")
@@ -110,6 +111,57 @@ private:
     bool positioning_ = false;
 };
 
+class Win32ClipboardService final : public IClipboardService {
+public:
+    std::wstring GetText() override {
+        if (!OpenClipboard(nullptr)) return {};
+        HANDLE data = GetClipboardData(CF_UNICODETEXT);
+        if (data == nullptr) {
+            CloseClipboard();
+            return {};
+        }
+        std::wstring result;
+        wchar_t* text = static_cast<wchar_t*>(GlobalLock(data));
+        if (text != nullptr) {
+            result = text;
+            GlobalUnlock(data);
+        }
+        CloseClipboard();
+        return result;
+    }
+
+    bool SetText(const std::wstring& text) override {
+        if (!OpenClipboard(nullptr)) return false;
+        if (!EmptyClipboard()) {
+            CloseClipboard();
+            return false;
+        }
+        const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (memory == nullptr) {
+            CloseClipboard();
+            return false;
+        }
+        wchar_t* destination = static_cast<wchar_t*>(GlobalLock(memory));
+        if (destination != nullptr) {
+            std::memcpy(destination, text.c_str(), bytes);
+            GlobalUnlock(memory);
+        }
+        if (SetClipboardData(CF_UNICODETEXT, memory) == nullptr) {
+            GlobalFree(memory);
+            CloseClipboard();
+            return false;
+        }
+        CloseClipboard();
+        return true;
+    }
+};
+
+Win32ClipboardService& ClipboardService() {
+    static Win32ClipboardService service;
+    return service;
+}
+
 Win32TextInputService& Service() {
     static Win32TextInputService service;
     return service;
@@ -122,5 +174,7 @@ ITextInputService* CreateWin32TextInputService(void* hwnd) {
     Service().Attach(static_cast<HWND>(hwnd));
     return &Service();
 }
+
+IClipboardService* CreateWin32ClipboardService() { return &ClipboardService(); }
 
 } // namespace wui

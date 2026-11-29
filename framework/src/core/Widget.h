@@ -129,6 +129,9 @@ public:
     virtual void OnPointerUp(const Point& local);
     virtual void OnPointerMove(const Point& local);
     virtual bool OnKeyDown(int vk);
+    // Modifier-aware overload used by the host. Controls that do not care about
+    // Ctrl/Shift keep their existing one-argument override.
+    virtual bool OnKeyDown(int vk, int /*modifiers*/) { return OnKeyDown(vk); }
     virtual bool OnChar(wchar_t ch);
     // Wheel input, in "line" units (one notch = 3 lines by convention here).
     // Returns true when the widget consumed it, so the caller can stop walking

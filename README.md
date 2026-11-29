@@ -4,7 +4,7 @@
 
 用声明式的 WAML 描述界面，用 C++20 编写逻辑，用 MVVM 连接两者。所有渲染、布局、输入、焦点都由自研的 C++ 引擎完成 —— 没有 WebView、没有 .NET、没有 Qt、没有 JS 引擎。产物是单文件 exe。
 
-> 版本 **0.14.1.0** · MIT · Windows 10/11 x64
+> 版本 **0.14.2.0** · MIT · Windows 10/11 x64
 
 ---
 
@@ -49,6 +49,8 @@ Windows 上做原生界面，传统有两条路：Win32 裸写（繁琐、易错
 | **树形列表** | `TreeView` + `TreeNode`：节点自己持有子项与 `IsExpanded`，控件只画展开的分支；点击箭头折叠，命令可展开全部 |
 | **图表与降采样** | `Chart`/`ChartPlot` 三种图形（折线/柱状/面积）+ 坐标轴与 nice 刻度；四种降采样模式；`ChartStream` 环形缓冲支持实时流，100 万点降到每像素一点，实测 **5.4 ms vs 37.2 ms** |
 | **自绘引擎** | Direct2D + DirectWrite，无窗口也能离屏渲染（WARP + WIC） |
+| **SVG 图片** | `SvgImage` 用内置 LunaSVG 把 `res:svg/<id>` 或松散 `.svg` 文件光栅化为位图，经 `PaintCtx` 统一绘制，D2D/软件/录制后端一致 |
+| **文本编辑** | `TextBox` 支持鼠标点选定位光标、拖拽/Shift+方向键选区、`Ctrl+A/C/V/X` 剪贴板；宿主通过 `IClipboardService` 接入系统剪贴板 |
 | **高 DPI** | DIP 布局 + 像素输入，已验证 200% 缩放 |
 | **主题** | Light/Dark 双主题，12 个语义 token；`HostOptions::themeProperty` 让页面用一个 bool 实时切换 |
 | **应用外壳** | 菜单栏（二级 + 三级子菜单，编辑器可从 View ▸ Text &amp; font size ▸ Content font size 调标签内容字号）· 工具栏（窄窗自动溢出）· 多标签（切换/关闭/新建/脏标记）· 模态确认对话框 |
@@ -64,8 +66,9 @@ Windows 上做原生界面，传统有两条路：Win32 裸写（繁琐、易错
 | 类别 | 控件 |
 |---|---|
 | 布局 | `Grid`（行列 + 跨行跨列）· `StackPanel` · `WrapPanel` · `VariableSizedWrapGrid` · `Canvas` · `Viewbox` · `Expander` · `Border` · `Page` · `ScrollViewer` |
-| 文本 | `TextBlock`（`TextWrapping="Wrap"`）· `TextBox`（`AcceptsReturn` 多行、`TextWrapping="NoWrap\|Wrap"` 显式换行开关、溢出时内置竖滚动条 + 滚轮/拖动、`AutoScroll="None\|ToEnd"`（`ToEnd` 为粘性跟随：在底部时跟最新行，向上滚即脱离，回到底部重新跟随）、`ScrollOffset` 双向可绑定） |
+| 文本 | `TextBlock`（`TextWrapping="Wrap"`、`TextTrimming="None\|CharacterEllipsis"`、`LineHeight`）· `TextBox`（`AcceptsReturn` 多行、`TextWrapping="NoWrap\|Wrap"` 显式换行开关、溢出时内置竖滚动条 + 滚轮/拖动、`AutoScroll="None\|ToEnd"`（`ToEnd` 为粘性跟随：在底部时跟最新行，向上滚即脱离，回到底部重新跟随）、`ScrollOffset` 双向可绑定、鼠标点选/拖拽选区、`Ctrl+A/C/X/V`、`Background`/`BorderThickness`） |
 | 输入 | `Button` · `CheckBox` · `RatingControl`（星级评分） · `BreadcrumbBar`（可点击路径） |
+| 图像 | `Image`（可注入解码器）· `SvgImage`（内置 SVG 光栅化）· `PersonPicture` |
 | 状态 | `ProgressBar` · `ProgressRing` · `LoadingSpinner`（四种等待动画） |
 | 集合 | `ListBox` + `DataTemplate` · `TreeView`（层级/展开/选中） · `TabView`（切换/关闭/新建） |
 | 外壳 | `MenuBar` · `MenuBarItem` · `MenuFlyout` · `MenuFlyoutItem` · `MenuFlyoutSubItem` · `MenuFlyoutSeparator` · `CommandBar` · `AppBarButton` · `AppBarSeparator` · `AppBarToggleButton` · `ContentDialog` |
@@ -144,7 +147,7 @@ pwsh -File build.ps1 all
 
 单一来源，CI 可用同名环境变量覆盖：
 
-当前默认版本为 `0.14.1.0`。CI 可用同名环境变量覆盖任意字段：
+当前默认版本为 `0.14.2.0`。CI 可用同名环境变量覆盖任意字段：
 
 ```powershell
 $env:WUI_VERSION_BUILD = '1'
@@ -260,7 +263,7 @@ tests/   bench/   tools/     ← 框架级工具，不依赖示例
 | P1 常用增强 | 16（**14 已完成**） | ✅ `ComboBox` `Flyout` `ToolTip` `Popup` `ContentDialog` `AutoSuggestBox` `MenuFlyout` `CommandBar` `AppBarButton` `AppBarToggleButton` `AppBarSeparator` `MenuBar` `BreadcrumbBar` `RatingControl` ／ 待做 `TeachingTip` `SplitView` | 进行中 |
 | P2 长尾 | 51 | 虚拟化集合、日期时间、动画过渡、导航容器、媒体等 | 按需，不承诺 |
 
-目前 **55 个控件可用**（原有 9 个 + 6 个布局面板 + 10 个外壳控件 + P0 补齐的 17 个 + P1 弹出的 8 个 + 图表 `Chart`/`ChartPlot` + `LoadingSpinner` + `AppBarToggleButton`/`BreadcrumbBar`/`RatingControl`）。框架改造已全部完成：`Grid` 行列布局、`VariableSizedWrapGrid` 跨行列换行、`TextBlock`/`TextBox` 文字换行（`TextBox` 还可显式 `TextWrapping`、内置滚动条与 `AutoScroll` 跟随最新文本）、**浮层子系统**（`OverlayLayer`，同时解锁菜单、工具栏溢出与模态）、**单选模型**、**快捷键路由**、**`RelativePanel` 附加属性与按名查兄弟**、**`Image` 的 WIC 解码（可注入）**、**`PaintCtx` 画线/椭圆/位图**、**`RadioButton` 组作用域**、**`HorizontalAlignment`/`VerticalAlignment`**、**`FontFamily` 等宽字体**、**承载任意控件子树的 `Flyout` 浮层**、**`VisualState` 与动画过渡**、**`Popup` 原语与 `AutoSuggestBox`**、**`LoadingSpinner` 的四种等待动画**、**`Expander.IsExpanded` 可绑定**、**`AppBarToggleButton`/`BreadcrumbBar`/`RatingControl`**。
+目前 **56 个控件可用**（原有 9 个 + 6 个布局面板 + 10 个外壳控件 + P0 补齐的 17 个 + P1 弹出的 8 个 + 图表 `Chart`/`ChartPlot` + `LoadingSpinner` + `AppBarToggleButton`/`BreadcrumbBar`/`RatingControl` + `SvgImage`）。框架改造已全部完成：`Grid` 行列布局、`VariableSizedWrapGrid` 跨行列换行、`TextBlock`/`TextBox` 文字换行（`TextBox` 还可显式 `TextWrapping`、内置滚动条与 `AutoScroll` 跟随最新文本）、**浮层子系统**（`OverlayLayer`，同时解锁菜单、工具栏溢出与模态）、**单选模型**、**快捷键路由**、**`RelativePanel` 附加属性与按名查兄弟**、**`Image` 的 WIC 解码（可注入）**、**`PaintCtx` 画线/椭圆/位图**、**`RadioButton` 组作用域**、**`HorizontalAlignment`/`VerticalAlignment`**、**`FontFamily` 等宽字体**、**承载任意控件子树的 `Flyout` 浮层**、**`VisualState` 与动画过渡**、**`Popup` 原语与 `AutoSuggestBox`**、**`LoadingSpinner` 的四种等待动画**、**`Expander.IsExpanded` 可绑定**、**`AppBarToggleButton`/`BreadcrumbBar`/`RatingControl`**、**`TextBox` 鼠标选区与剪贴板（`IClipboardService`）**、**内置 SVG 光栅化的 `SvgImage`**、**`TextBlock` 的 `TextTrimming`/`LineHeight`、`ProgressBar.Maximum`、`Slider.SmallChange`、`Chart.AxisLeftPadding` 等细化属性**。
 
 ---
 
@@ -716,7 +719,7 @@ demo.waml(12,5): error WAML0102: 'wui/TextBlock' has no property 'Txt' (did you 
 
 - **动画覆盖视觉状态过渡、循环等待形状和通用渲染变换**：`VisualState` 的 `Transition` 会插值颜色/数值/Thickness，`LoadingSpinner` 用注入的 `Phase` 画四种等待动画；`Opacity`/`ScaleX`/`ScaleY`/`Rotation`/`TranslateX`/`TranslateY` 通过 `PaintCtx` 的透明度与变换栈作用于整个子树，不触碰布局几何。但没有关键帧、没有嵌套时间轴，也不对布局属性（`Width`/`Height`/`Margin` 等）做动画——那些过渡会触发重排，需要时用缩放属性代替。
 - **`Source=` 仍不支持**：`DataContext` 已成为可绑定属性（`usercontrol` 示例即依赖它），但属性级换数据源（一个属性读 A、另一个读 B）仍不可用。真实需求已被 `DataContext` 覆盖，故暂不实现。
-- **`TextBox` 有 IME，但仍无选区与剪贴板**：中文输入走 `WM_IME_*`，组字时是预览、确认后才写入值。仍未实现的是**选区**、**剪贴板**（Ctrl+C/V/X）与**鼠标点选定位光标**。见 `CODE_PLAN.md` R10。
+- **`TextBox` 的选区是键盘/鼠标形态，没有触摸手柄**：中文输入走 `WM_IME_*`，组字时是预览、确认后才写入值；鼠标点选定位、拖拽/Shift+方向键选区与 `Ctrl+A/C/X/V` 已实现（剪贴板由宿主的 `IClipboardService` 提供）。尚未做的是触摸设备的选择手柄与系统菜单集成。见 `CODE_PLAN.md` R10。
 - **浮层只有一层**：菜单能在自己内部递归画任意深度的子菜单（二/三级都已验证），但「浮层里再开浮层」（例如对话框里的下拉框）仍不支持。
 - **关窗口不拦截**：关闭整个窗口时不检查未保存文档。单标签的提示流程已完整，批量流程见 `CODE_PLAN.md` §10c.5。
 - **虚拟化只做纵向、只做固定行高**：`ListBox` 在拿到有界高度时窗口化行（见性能基线）。不支持的方向与形态：横向虚拟化、行高可变、以及把窗口化行「回收复用」成不同数据 —— 滚出去的行会被释放并重新创建，而不是改绑数据。后者的代价是一次实例化，收益是不会有「复用的行还带着上一个数据的绑定」这类缺陷。
