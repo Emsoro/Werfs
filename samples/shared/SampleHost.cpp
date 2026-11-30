@@ -298,7 +298,9 @@ void Paint(HWND hwnd) {
     // Layout runs in DIPs, so the available size is the client size in DIPs.
     g.root->ForceLayout(Size{ToDip(rc.right - rc.left), ToDip(rc.bottom - rc.top)});
 
-    const ThemePalette palette = MakePalette(g.theme);
+    const ThemePalette palette = g_options.paletteProvider
+        ? *g_options.paletteProvider()
+        : MakePalette(g.theme);
     const Color bg = palette.colors[static_cast<int>(Token::AppBackground)];
     g.target->BeginDraw();
     g.target->Clear(D2D1::ColorF(bg.r, bg.g, bg.b, 1.0f));

@@ -145,6 +145,11 @@ private:
     mutable std::map<std::string, const TypeInfo*> byName_;
 };
 
+// Common layout/visual properties every visual widget needs (Margin, Width,
+// Height, Grid.Row, DataContext, render transforms, ...). Exposed so an app can
+// register its own control type with the same property contract as the builtins.
+void AddCommonWidgetProps(TypeInfo& t);
+
 // Make<T>() helper used by the registry.
 template <class T>
 std::shared_ptr<T> MakeWidget() {

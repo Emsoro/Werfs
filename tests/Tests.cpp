@@ -5206,6 +5206,31 @@ TEST("textbox: TextWrapping explicitly controls soft wrapping") {
     CHECK_EQ(plain, size_t(1));
 }
 
+TEST("textbox: TextAlignment centers text and caret") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile(R"WAML(
+<Page>
+  <TextBox x:Name="left" Text="12" Width="80" Height="30" FontSize="14"
+           TextWrapping="NoWrap" TextAlignment="Left"/>
+  <TextBox x:Name="center" Text="12" Width="80" Height="30" FontSize="14"
+           TextWrapping="NoWrap" TextAlignment="Center" FontWeight="Bold"/>
+</Page>)WAML", bag);
+    CHECK(doc != nullptr);
+    CHECK_EQ(bag.ErrorCount(), size_t(0));
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{240, 120});
+    auto* left = dynamic_cast<TextBox*>(root->FindByName("left"));
+    auto* center = dynamic_cast<TextBox*>(root->FindByName("center"));
+    CHECK(left != nullptr && center != nullptr);
+    if (!left || !center) return;
+    CHECK_EQ(left->Get<int>(left->SlotOf("TextAlignment")), 0);
+    CHECK_EQ(center->Get<int>(center->SlotOf("TextAlignment")), 1);
+    CHECK_EQ(center->Get<int>(center->SlotOf("FontWeight")), 3);
+    CHECK(center->ImeCaret().x > left->ImeCaret().x);
+}
+
 TEST("textbox: overflow scrolls on wheel and AutoScroll=ToEnd follows new text") {
     InstallText();
     DiagnosticBag bag;
@@ -6769,6 +6794,39 @@ TEST("tree: expansion flattens only visible nodes and selection binds") {
     tree->SetAllExpanded(true);
     root->ForceLayout(Size{400, 400});
     CHECK_EQ(tree->Rows().size(), size_t(5));
+}
+
+TEST("tree: Padding insets the viewport without changing rows") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile(R"WAML(
+<TreeView x:Name="tree" Height="120" Padding="6,4" ItemHeight="24"
+          ItemsSource="{Binding Nodes}"/>)WAML", bag);
+    CHECK(doc != nullptr);
+    CHECK_EQ(bag.ErrorCount(), size_t(0));
+    if (!doc) return;
+
+    struct TreeVm final : ObservableObject {
+        TreeVm() {
+            Make("Nodes", Nodes);
+            auto nodes = std::make_shared<ObservableList<TreeNode>>();
+            nodes->Add(std::make_shared<TreeNode>(L"Root"));
+            Nodes.Set(std::static_pointer_cast<RefObject>(nodes));
+        }
+        ObservableProperty<RefPtr> Nodes{"Nodes"};
+    };
+    auto vm = std::make_shared<TreeVm>();
+
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->SetDataContext(std::static_pointer_cast<RefObject>(vm));
+    auto* tree = dynamic_cast<TreeView*>(root.get());
+    CHECK(tree != nullptr);
+    if (!tree) return;
+    const Thickness pad = tree->Get<Thickness>(tree->SlotOf("Padding"));
+    CHECK_EQ(pad.l, 6.0f);
+    CHECK_EQ(pad.t, 4.0f);
+    root->ForceLayout(Size{200, 200});
+    CHECK_EQ(tree->Rows().size(), size_t(1));
 }
 
 // ===========================================================================

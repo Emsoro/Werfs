@@ -769,6 +769,19 @@ constexpr float kTextScrollbarWidth = 10.0f;
 constexpr float kTextThumbMinHeight = 16.0f;
 } // namespace
 
+TextAlign TextBox::Alignment() const {
+    const int slot = SlotOf("TextAlignment");
+    if (slot < 0) return TextAlign::Left;
+    const int value = Get<int>(slot);
+    if (value < 0 || value > 2) return TextAlign::Left;
+    return static_cast<TextAlign>(value);
+}
+
+int TextBox::Weight() const {
+    const int slot = SlotOf("FontWeight");
+    return slot >= 0 ? Get<int>(slot) : WeightNormal;
+}
+
 Size TextBox::Measure(const Size& available) {
     const Thickness margin = Get<Thickness>(SlotOf("Margin"));
     const Thickness pad = Get<Thickness>(SlotOf("Padding"));
@@ -776,7 +789,7 @@ Size TextBox::Measure(const Size& available) {
     std::wstring text = Get<std::wstring>(SlotOf("Text"));
     if (text.empty()) text = Get<std::wstring>(SlotOf("PlaceholderText"));
     Size t{static_cast<float>(text.size()) * fontSize * 0.55f, fontSize * 1.33f};
-    if (ITextService* svc = TextSystem::Get()) t = svc->Measure(text, fontSize, WeightNormal);
+    if (ITextService* svc = TextSystem::Get()) t = svc->Measure(text, fontSize, Weight());
     // A text box always needs at least ONE visible line. The natural height below
     // can be many lines for a document, but the floor is one line + padding.
     const float oneLine = std::max(30.0f, fontSize * 1.33f + pad.V() + margin.V());
@@ -939,7 +952,7 @@ float TextBox::MaxScroll() const {
     if (h <= 0.0f) return 0.0f;
     const float wrapWidth = lastWrapWidth_ > 0.0f ? lastWrapWidth_
                                                   : std::max(0.0f, bounds_.w - margin.H() - pad.H());
-    const size_t rows = BuildDisplayLines(wrapWidth, Get<float>(SlotOf("FontSize")), WeightNormal)
+    const size_t rows = BuildDisplayLines(wrapWidth, Get<float>(SlotOf("FontSize")), Weight())
                             .size();
     return std::max(0.0f, LineHeight() * static_cast<float>(rows) - h);
 }
@@ -1196,12 +1209,12 @@ void TextBox::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     const Rect textBox{box.x + pad.l, box.y + pad.t, box.w - pad.H(), box.h - pad.V()};
     const std::wstring text = DisplayText();
     const float fontSize = Get<float>(SlotOf("FontSize"));
-    const int weight = WeightNormal;
+    const int weight = Weight();
 
     if (text.empty() && !focused_) {
         ctx.DrawText(Get<std::wstring>(SlotOf("PlaceholderText")), textBox,
                      palette.colors[static_cast<int>(Token::TextSecondary)], fontSize, weight,
-                     TextAlign::Left);
+                     Alignment());
         return;
     }
 
@@ -1284,7 +1297,7 @@ void TextBox::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
         if (y + lineH <= textBox.y) { y += lineH; continue; }
         if (y >= textBox.y + textBox.h) break;
         ctx.DrawText(line, Rect{textBox.x, y, wrapWidth, lineH}, fg, fontSize, weight,
-                     TextAlign::Left);
+                     Alignment());
         y += lineH;
     }
     if (focused_) {
@@ -1480,11 +1493,24 @@ Point TextBox::CaretPositionFor(const std::wstring& display, size_t index) const
     const std::vector<std::wstring> lines =
         BuildDisplayLines(display.substr(0, at), svc, lastWrapWidth_ > 0.0f ? lastWrapWidth_
                                                                            : wrapWidth,
-                          bounds_.h, fontSize, WeightNormal, Wrapping());
+                          bounds_.h, fontSize, Weight(), Wrapping());
     Point p{0.0f, lineH * static_cast<float>(lines.empty() ? 0 : lines.size() - 1)};
     if (!lines.empty() && !lines.back().empty()) {
-        p.x = svc ? svc->Measure(lines.back(), fontSize, WeightNormal).w
+        p.x = svc ? svc->Measure(lines.back(), fontSize, Weight()).w
                   : static_cast<float>(lines.back().size()) * fontSize * 0.55f;
+    }
+    const TextAlign align = Alignment();
+    if (align != TextAlign::Left) {
+        const auto fullLines = BuildDisplayLines(display, svc, wrapWidth, bounds_.h, fontSize,
+                                                 Weight(), Wrapping());
+        const size_t caretLine = lines.empty() ? 0 : lines.size() - 1;
+        if (caretLine < fullLines.size()) {
+            const std::wstring& full = fullLines[caretLine];
+            const float fullWidth = svc ? svc->Measure(full, fontSize, Weight()).w
+                                        : static_cast<float>(full.size()) * fontSize * 0.55f;
+            const float space = std::max(0.0f, wrapWidth - fullWidth);
+            p.x += align == TextAlign::Center ? space * 0.5f : space;
+        }
     }
     return p;
 }

@@ -121,6 +121,10 @@ static void AddLayoutProps(TypeInfo& t) {
     t.Prop("TranslateY", VType::Number, Value::Number(0), AffectsRender);
 }
 
+void AddCommonWidgetProps(TypeInfo& t) {
+    AddLayoutProps(t);
+}
+
 void TypeRegistry::RegisterBuiltins() {
     if (builtins_) return;
     builtins_ = true;
@@ -270,6 +274,7 @@ void TypeRegistry::RegisterBuiltins() {
         // tall multi-line box keeps its current behaviour; NoWrap still honours
         // explicit newlines, but never breaks a long line on width.
         t->EnumProp("TextWrapping", {"NoWrap", "Wrap"}, 1, AffectsMeasure | AffectsRender);
+        t->EnumProp("TextAlignment", {"Left", "Center", "Right"}, 0, AffectsRender);
         // A log wants to stay pinned to the newest line; a document being edited
         // wants the view to stay where the reader left it. Both are one property.
         t->EnumProp("AutoScroll", {"None", "ToEnd"}, 0, 0);
@@ -278,6 +283,8 @@ void TypeRegistry::RegisterBuiltins() {
         // from its own paint path.
         t->Prop("ScrollOffset", VType::Number, Value::Number(0), 0, BindingMode::TwoWay);
         t->Prop("FontSize", VType::Number, Value::Number(14), AffectsMeasure);
+        t->EnumProp("FontWeight", {"Normal", "Medium", "SemiBold", "Bold"}, WeightNormal,
+                    AffectsMeasure | AffectsRender);
         t->Prop("Foreground", VType::Color, Value::MakeColor(Color{0, 0, 0, 1, Token::TextPrimary}),
                 AffectsRender, BindingMode::OneWay, true, true);
         t->Prop("Background", VType::Color,
@@ -380,6 +387,8 @@ void TypeRegistry::RegisterBuiltins() {
                 AffectsRender, BindingMode::OneWay, true, true);
         t->Prop("ItemHeight", VType::Number, Value::Number(26), AffectsMeasure);
         t->Prop("Indent", VType::Number, Value::Number(16), AffectsMeasure);
+        t->Prop("Padding", VType::Thickness, Value::MakeThickness(Thickness{}),
+                AffectsMeasure | AffectsRender);
         t->Prop("FontSize", VType::Number, Value::Number(12), AffectsRender);
         t->EnumProp("FontWeight", {"Normal", "Medium", "SemiBold", "Bold"}, WeightNormal, AffectsRender);
         t->Prop("ScrollOffset", VType::Number, Value::Number(0), AffectsRender, BindingMode::TwoWay);

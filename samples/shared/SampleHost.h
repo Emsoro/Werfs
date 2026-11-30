@@ -78,6 +78,11 @@ struct HostOptions {
     // one that fired would depend on tree order.
     std::vector<std::pair<std::wstring, wui::RefPtr>> accelerators;
 
+    // Optional palette provider. Apps that need their own colours return one of
+    // their own palettes each frame (so runtime theme switches still work);
+    // samples leave this null and get the framework Light/Dark palettes.
+    std::function<const wui::ThemePalette*()> paletteProvider;
+
     // Name of a bool ViewModel property that drives the theme: true = dark.
     // The host subscribes to it, so a page can switch themes with an ordinary
     // binding/command and never has to know that a host (or Win32) exists. Empty

@@ -596,6 +596,8 @@ protected:
 
 private:
     void CommitText();
+    TextAlign Alignment() const;
+    int Weight() const;
     bool Wrapping() const;
     float LineHeight() const;
     float MaxScroll() const;
