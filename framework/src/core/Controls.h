@@ -165,6 +165,7 @@ public:
 class Shape : public Widget {
 public:
     Size Measure(const Size& available) override;
+    void Arrange(const Rect& finalRect) override;
     void OnPaint(PaintCtx& ctx, const ThemePalette& palette) override;
 };
 

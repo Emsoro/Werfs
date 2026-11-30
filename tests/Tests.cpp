@@ -3641,6 +3641,9 @@ TEST("shape: rectangle and ellipse take different primitives") {
     RecordingPaintContext recEllipse;
     ellipse->OnPaint(recEllipse, MakePalette(ThemeKind::Light));
     CHECK(recEllipse.Text().find("ellipse") != std::string::npos);
+    ellipse->Arrange(Rect{0.0f, 0.0f, 100.0f, 100.0f});
+    CHECK_NEAR(ellipse->Bounds().w, 30.0f, 0.01);
+    CHECK_NEAR(ellipse->Bounds().h, 20.0f, 0.01);
 }
 
 TEST("togglebutton: clicking toggles, dragging off cancels") {

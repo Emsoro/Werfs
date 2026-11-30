@@ -5076,6 +5076,17 @@ Size Shape::Measure(const Size& available) {
     return desired_;
 }
 
+void Shape::Arrange(const Rect& finalRect) {
+    Widget::Arrange(finalRect);
+    const float w = Get<float>(SlotOf("ShapeWidth"));
+    const float h = Get<float>(SlotOf("ShapeHeight"));
+    if (w <= 0.0f || h <= 0.0f) return;
+    // Panels hand a child their whole cell. Keep the declared geometry instead
+    // of stretching it, otherwise an ellipse becomes a full-height oval/line.
+    bounds_ = Rect{bounds_.x + (bounds_.w - w) * 0.5f,
+                   bounds_.y + (bounds_.h - h) * 0.5f, w, h};
+}
+
 void Shape::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     ++PaintCount;
     const Thickness margin = Get<Thickness>(SlotOf("Margin"));
