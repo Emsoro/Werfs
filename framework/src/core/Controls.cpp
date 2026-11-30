@@ -651,7 +651,10 @@ void Button::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     const float borderWidth = std::max({borderThickness.l, borderThickness.t,
                                         borderThickness.r, borderThickness.b});
     if (border.a > 0 && borderWidth > 0) ctx.StrokeRect(box, border, borderWidth, radius);
-    if (focused_) ctx.StrokeRect(box.Inflate(1.0f), ResolveColor(Get<Color>(SlotOf("Foreground")), palette), 1.5f, radius + 1);
+    if (focused_) {
+        ctx.StrokeRect(box.Inflate(1.0f),
+                       palette.colors[static_cast<int>(Token::CardBorder)], 1.5f, radius + 1);
+    }
 
     const Thickness pad = Get<Thickness>(SlotOf("Padding"));
     const Rect textBox{box.x + pad.l, box.y + pad.t, box.w - pad.H(), box.h - pad.V()};
@@ -6019,6 +6022,20 @@ Size SvgImage::Measure(const Size&) {
     desired_ = Size{(w > 0 ? w : side) + margin.H(), (h > 0 ? h : side) + margin.V()};
     ApplySizeConstraints();
     return desired_;
+}
+
+void SvgImage::Arrange(const Rect& finalRect) {
+    Widget::Arrange(finalRect);
+    const int wSlot = SlotOf("Width");
+    const int hSlot = SlotOf("Height");
+    const float w = wSlot >= 0 ? Get<float>(wSlot) : 0.0f;
+    const float h = hSlot >= 0 ? Get<float>(hSlot) : 0.0f;
+    if (w <= 0.0f || h <= 0.0f) return;
+    // Grid hands every child the full cell. Keep the declared icon size and
+    // centre it in that cell; otherwise Width/Height only affect Measure and the
+    // bitmap is stretched back to the cell by OnPaint.
+    bounds_ = Rect{bounds_.x + (bounds_.w - w) * 0.5f,
+                   bounds_.y + (bounds_.h - h) * 0.5f, w, h};
 }
 
 void SvgImage::OnPaint(PaintCtx& ctx, const ThemePalette&) {

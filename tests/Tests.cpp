@@ -3979,6 +3979,11 @@ TEST("svgimage: is registered and paints nothing without a source") {
     CHECK(svg != nullptr);
     if (!svg) return;
     CHECK_NEAR(svg->DesiredSize().w, 50.0f, 0.01); // 40 content + 10 margin
+    svg->Arrange(Rect{0.0f, 0.0f, 100.0f, 100.0f});
+    // A Grid gives the whole cell to its child; SvgImage must keep the declared
+    // size instead of stretching the raster back to the cell in OnPaint.
+    CHECK_NEAR(svg->Bounds().w, 40.0f, 0.01);
+    CHECK_NEAR(svg->Bounds().h, 40.0f, 0.01);
     RecordingPaintContext rec;
     svg->OnPaint(rec, MakePalette(ThemeKind::Light));
     CHECK(rec.Text().find("bitmap") == std::string::npos);
