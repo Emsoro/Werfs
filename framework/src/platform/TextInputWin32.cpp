@@ -38,10 +38,11 @@ struct ReentryGuard {
     ReentryGuard& operator=(const ReentryGuard&) = delete;
 };
 
-// Converts a DIP caret rect into the IMESetCompositionWindow form. IME positions are in
-// SCREEN pixels, not client DIPs, so both the window origin and the DPI scale have to be
-// applied -- the classic bug here is a candidate window that sits under the field at 100%
-// scaling and floats halfway across it at 200%.
+// Converts a DIP caret rect into the IMESetCompositionWindow form. IMM window positions
+// are CLIENT pixels of the target window -- NOT screen coordinates -- so the only
+// conversion needed is DIP -> physical pixels. (Adding ClientToScreen here shifted the
+// candidate list by the window's whole screen origin: down and right by wherever the
+// window happened to sit.)
 void ApplyCaretToIme(HWND hwnd, const CompositionCaret& caret) {
     if (hwnd == nullptr) return;
     HIMC context = ImmGetContext(hwnd);
@@ -50,16 +51,13 @@ void ApplyCaretToIme(HWND hwnd, const CompositionCaret& caret) {
     const UINT dpi = GetDpiForWindow(hwnd);
     const float scale = dpi > 0 ? static_cast<float>(dpi) / 96.0f : 1.0f;
 
-    POINT origin{};
-    ClientToScreen(hwnd, &origin);
-
     COMPOSITIONFORM form{};
     // CFS_POINT is enough for most IMEs and is what keeps the candidate list anchored to the
     // caret rather than to the field's corner. CFS_FORCE_POSITION is added because some IMEs
     // ignore CFS_POINT alone when the composition has not started yet.
     form.dwStyle = CFS_POINT | CFS_FORCE_POSITION;
-    form.ptCurrentPos.x = origin.x + static_cast<LONG>(caret.x * scale);
-    form.ptCurrentPos.y = origin.y + static_cast<LONG>(caret.y * scale);
+    form.ptCurrentPos.x = static_cast<LONG>(caret.x * scale);
+    form.ptCurrentPos.y = static_cast<LONG>(caret.y * scale);
     ImmSetCompositionWindow(context, &form);
 
     // The candidate list needs its own rect; without it some IMEs put the list at the top

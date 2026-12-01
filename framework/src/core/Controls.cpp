@@ -1233,12 +1233,16 @@ void TextBox::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     float wrapWidth = std::max(0.0f, textBox.w);
     std::vector<std::wstring> lines = BuildDisplayLines(wrapWidth, fontSize, weight);
     float contentH = lineH * static_cast<float>(lines.size());
-    bool needBar = contentH > textBox.h + 0.5f;
+    // A box whose inner height misses one line by a fraction (Height 26 with 12 DIP of
+    // padding against a 14.63 DIP line) must not grow a scrollbar: the bar needs at least
+    // half a line of actually hidden content, otherwise single-line fields show a ghost
+    // thumb pinned to the right edge.
+    bool needBar = contentH - textBox.h >= lineH * 0.5f;
     if (needBar) {
         wrapWidth = std::max(0.0f, textBox.w - kTextScrollbarWidth - 2.0f);
         lines = BuildDisplayLines(wrapWidth, fontSize, weight);
         contentH = lineH * static_cast<float>(lines.size());
-        needBar = contentH > textBox.h + 0.5f;
+        needBar = contentH - textBox.h >= lineH * 0.5f;
     }
     lastWrapWidth_ = wrapWidth;
     const float maxScroll = std::max(0.0f, contentH - textBox.h);
@@ -1450,6 +1454,13 @@ bool TextBox::OnKeyDown(int vk, int modifiers) {
             selectionAnchor_ = caret_;
             SetSlotValue(SlotOf("Text"), Value::Text(editing_));
             Invalidate(AffectsMeasure | AffectsRender);
+            return true;
+        }
+        // A bound EnterCommand turns Enter into "run and keep focus" (a search box
+        // cycling hits); without one Enter commits and leaves the field, as before.
+        ICommand* cmd = static_cast<ICommand*>(Get<RefPtr>(SlotOf("EnterCommand")).get());
+        if (cmd != nullptr && cmd->CanExecute()) {
+            cmd->Execute();
             return true;
         }
         SetFocused(false);

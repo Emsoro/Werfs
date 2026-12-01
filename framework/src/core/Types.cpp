@@ -270,6 +270,9 @@ void TypeRegistry::RegisterBuiltins() {
         // A document editor wants Enter to create a line; a one-line field wants
         // Enter to commit and leave. Default stays single-line for every other page.
         t->Prop("AcceptsReturn", VType::Bool, Value::Bool(false), AffectsRender);
+        // Optional Enter hook: when bound, Enter runs this command and KEEPS focus
+        // (a search box cycles hits); unbound, Enter commits and leaves, as before.
+        t->Prop("EnterCommand", VType::Ref, Value::Null(), 0, BindingMode::OneWay);
         // Explicit switch for soft wrapping. Wrap is the default so an existing
         // tall multi-line box keeps its current behaviour; NoWrap still honours
         // explicit newlines, but never breaks a long line on width.

@@ -139,12 +139,13 @@ public:
         positioning = true;
         HIMC context = ImmGetContext(hwnd);
         if (context) {
-            POINT origin{};
-            ClientToScreen(hwnd, &origin);
+            // IMM positions are CLIENT pixels of the target window, not screen
+            // coordinates -- ClientToScreen here would shift the candidate list by the
+            // window's whole screen origin.
             COMPOSITIONFORM form{};
             form.dwStyle = CFS_POINT | CFS_FORCE_POSITION;
-            form.ptCurrentPos.x = origin.x + static_cast<LONG>(caret.x);
-            form.ptCurrentPos.y = origin.y + static_cast<LONG>(caret.y);
+            form.ptCurrentPos.x = static_cast<LONG>(caret.x);
+            form.ptCurrentPos.y = static_cast<LONG>(caret.y);
             ImmSetCompositionWindow(context, &form);
             CANDIDATEFORM candidate{};
             candidate.dwIndex = 0;
