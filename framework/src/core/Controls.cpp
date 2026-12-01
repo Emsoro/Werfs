@@ -854,7 +854,11 @@ Size TextBox::Measure(const Size& available) {
     // A text box always needs at least ONE visible line. The natural height below
     // can be many lines for a document, but the floor is one line + padding.
     const float oneLine = std::max(30.0f, fontSize * 1.33f + pad.V() + margin.V());
-    desired_ = Size{std::max(160.0f, t.w + pad.H() + margin.H()),
+    // The floor is the MinWidth property (160 by default), so a compact field in
+    // a Grid Auto column can opt down to its content instead of a fixed slot.
+    const int sMinW = SlotOf("MinWidth");
+    const float minW = sMinW >= 0 ? Get<float>(sMinW) : 160.0f;
+    desired_ = Size{std::max(minW, t.w + pad.H() + margin.H()),
                     std::max(oneLine, t.h + pad.V() + margin.V())};
     // Apply the caller's width, so a text box fills the column it is given instead
     // of sizing to its own text: a single-line measurement of a long paragraph is

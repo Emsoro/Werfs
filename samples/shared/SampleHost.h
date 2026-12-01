@@ -64,6 +64,9 @@ struct HostOptions {
     std::string markupPath;
     // Shown in the title bar next to the version.
     std::wstring title = L"Werfs sample";
+    // Icon loaded from the host executable's resources and shown in the title
+    // bar and taskbar. 0 keeps the system default application icon.
+    int iconResourceId = 0;
     // Initial window size in DIPs. Sizing in DIPs keeps the layout the same
     // apparent size on 100% and 200% displays.
     float widthDip = 420.0f;

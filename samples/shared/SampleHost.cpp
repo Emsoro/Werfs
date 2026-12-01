@@ -963,6 +963,16 @@ int RunInternal(HINSTANCE instance, const HostOptions& options, std::shared_ptr<
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = nullptr;
     wc.lpszClassName = kClassName;
+    // A class without an icon falls back to the generic system icon, even when
+    // the executable carries its own. Load it so the title bar matches the exe.
+    if (options.iconResourceId > 0) {
+        wc.hIcon = static_cast<HICON>(LoadImageW(
+            instance, MAKEINTRESOURCEW(options.iconResourceId), IMAGE_ICON,
+            GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+        wc.hIconSm = static_cast<HICON>(LoadImageW(
+            instance, MAKEINTRESOURCEW(options.iconResourceId), IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+    }
     if (!RegisterClassExW(&wc)) {
         if (selfTest) std::printf("SELFTEST FAIL: RegisterClassExW %lu\n", GetLastError());
         return 1;
@@ -983,6 +993,8 @@ int RunInternal(HINSTANCE instance, const HostOptions& options, std::shared_ptr<
         return 1;
     }
     g.hwnd = hwnd;
+    if (wc.hIcon) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(wc.hIcon));
+    if (wc.hIconSm) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(wc.hIconSm));
     // Explorer drag-and-drop. Skipped in selftest: the flag survives DestroyWindow
     // there and tears down after the shell freed its state (access violation at exit).
     if (!selfTest && g_options.onFilesDropped) DragAcceptFiles(hwnd, TRUE);
