@@ -275,6 +275,7 @@ void Border::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
 // the child's own Arrange stays in unscrolled coordinates -- hit testing then
 // only has to add the offset back.
 // ---------------------------------------------------------------------------
+constexpr float kScrollBarInset = 2.0f; // gap between the bar and the viewport edges
 Size ScrollViewer::Measure(const Size& available) {
     const Thickness margin = Get<Thickness>(SlotOf("Margin"));
     const float availW = std::max(0.0f, available.w - margin.H());
@@ -317,34 +318,41 @@ void ScrollViewer::Arrange(const Rect& finalRect) {
     for (auto& c : LayoutChildren()) c->Arrange(content);
 }
 
+Rect ScrollViewer::ScrollbarTrack() const {
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const Rect viewport{bounds_.x + margin.l, bounds_.y + margin.t,
+                        std::max(0.0f, bounds_.w - margin.H()),
+                        std::max(0.0f, bounds_.h - margin.V())};
+    constexpr float kBarW = 6.0f;
+    return Rect{viewport.x + viewport.w - kBarW - kScrollBarInset, viewport.y + kScrollBarInset,
+                kBarW, std::max(0.0f, viewport.h - kScrollBarInset * 2)};
+}
+
+Rect ScrollViewer::ScrollbarThumb() const {
+    const Rect track = ScrollbarTrack();
+    if (track.h <= 0 || maxScroll_ <= 0) return Rect{track.x, track.y, track.w, 0.0f};
+    const float visible = track.h + 2 * kScrollBarInset; // viewport height
+    const float thumbH = std::max(24.0f, track.h * (visible / (visible + maxScroll_)));
+    const float travel = std::max(0.0f, track.h - thumbH);
+    const float t = offset_ / maxScroll_;
+    return Rect{track.x, track.y + travel * t, track.w, thumbH};
+}
+
 void ScrollViewer::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     ++PaintCount;
     // Only the scrollbar is drawn here. The content is drawn by PaintChildrenAt,
     // which PaintTree calls right after this returns -- painting children from
     // inside OnPaint would paint them twice, once shifted and once not.
-    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
-    const Rect viewport{bounds_.x + margin.l, bounds_.y + margin.t,
-                        std::max(0.0f, bounds_.w - margin.H()),
-                        std::max(0.0f, bounds_.h - margin.V())};
-    if (viewport.w <= 0 || viewport.h <= 0) return;
-    if (maxScroll_ <= 0) return;
     const int showBar = SlotOf("ShowScrollBar");
     if (showBar >= 0 && !Get<bool>(showBar)) return;
-
-    constexpr float kBarW = 6.0f;
-    constexpr float kBarInset = 2.0f;
-    const float trackX = viewport.x + viewport.w - kBarW - kBarInset;
-    const Rect track{trackX, viewport.y + kBarInset, kBarW, std::max(0.0f, viewport.h - kBarInset * 2)};
+    if (maxScroll_ <= 0) return;
+    const Rect track = ScrollbarTrack();
+    const Rect thumb = ScrollbarThumb();
+    if (track.h <= 0) return;
     const Color trackColor = ResolveColor(Color{0, 0, 0, 1, Token::CardBorder}, palette);
-    ctx.FillRoundRect(track, kBarW * 0.5f, Color{trackColor.r, trackColor.g, trackColor.b, 0.35f});
-
-    const float visible = viewport.h;
-    const float thumbH = std::max(24.0f, track.h * (visible / (visible + maxScroll_)));
-    const float travel = std::max(0.0f, track.h - thumbH);
-    const float t = maxScroll_ > 0 ? offset_ / maxScroll_ : 0;
-    const Rect thumb{track.x, track.y + travel * t, kBarW, thumbH};
+    ctx.FillRoundRect(track, track.w * 0.5f, Color{trackColor.r, trackColor.g, trackColor.b, 0.35f});
     const Color thumbColor = ResolveColor(Color{0, 0, 0, 1, Token::TextSecondary}, palette);
-    ctx.FillRoundRect(thumb, kBarW * 0.5f, Color{thumbColor.r, thumbColor.g, thumbColor.b, 0.55f});
+    ctx.FillRoundRect(thumb, thumb.w * 0.5f, Color{thumbColor.r, thumbColor.g, thumbColor.b, 0.55f});
 }
 
 void ScrollViewer::PaintChildrenAt(PaintCtx& ctx, const ThemePalette& palette, const Point& shift) {
@@ -383,6 +391,14 @@ Widget* ScrollViewer::HitTest(const Point& p) {
     // it, so a hit there would land on something the user cannot see.
     if (!viewport.Contains(p)) return nullptr;
 
+    // The scrollbar strip belongs to the scroller itself, even when a child sits
+    // underneath it -- otherwise the thumb could never be dragged over rows.
+    const int showBar = SlotOf("ShowScrollBar");
+    if (maxScroll_ > 0 && (showBar < 0 || Get<bool>(showBar)) &&
+        ScrollbarTrack().Contains(p)) {
+        return this;
+    }
+
     // Children are arranged in unscrolled coordinates, so a point in screen space
     // has to move DOWN by the scroll amount before descending. Without this every
     // control inside a scrolled page is unclickable the moment you scroll.
@@ -397,6 +413,48 @@ Widget* ScrollViewer::HitTest(const Point& p) {
     // content -- the base class returned null there, the wheel went to the page,
     // and scrolling looked dead unless the cursor happened to be over a control.
     return this;
+}
+
+void ScrollViewer::OnPointerDown(const Point& local) {
+    const int showBar = SlotOf("ShowScrollBar");
+    if (maxScroll_ <= 0 || (showBar >= 0 && !Get<bool>(showBar))) return;
+    const Rect track = ScrollbarTrack();
+    const Rect thumb = ScrollbarThumb();
+    // Dispatch hands out content-space coordinates: ToLocal added our own scroll
+    // shift on top of the window point. The scrollbar is painted in viewport
+    // space (unshifted), so undo the own shift before the thumb math -- keeping
+    // it would feed every scroll step back into the pointer, dragging the thumb
+    // into a runaway that slams it to the bottom.
+    const float y = local.y - ScrollShiftForPointers();
+    if (!track.Contains(Point{local.x, y})) return;
+    if (thumb.h > 0 && thumb.Contains(Point{local.x, y})) {
+        scrollbarGrab_ = y - thumb.y;
+    } else {
+        // Track click past the thumb: jump so the thumb centres on the cursor,
+        // then keep dragging from there.
+        scrollbarGrab_ = std::max(1.0f, thumb.h) * 0.5f;
+        const float travel = std::max(1.0f, track.h - thumb.h);
+        const float t = std::clamp((y - track.y - scrollbarGrab_) / travel, 0.0f, 1.0f);
+        ScrollTo(t * maxScroll_);
+    }
+    scrollbarDragging_ = true;
+    Invalidate(AffectsRender);
+}
+
+void ScrollViewer::OnPointerMove(const Point& local) {
+    if (!scrollbarDragging_) return;
+    const Rect track = ScrollbarTrack();
+    const Rect thumb = ScrollbarThumb();
+    const float travel = std::max(1.0f, track.h - thumb.h);
+    const float y = local.y - ScrollShiftForPointers();
+    const float t = std::clamp((y - track.y - scrollbarGrab_) / travel, 0.0f, 1.0f);
+    ScrollTo(t * maxScroll_);
+}
+
+void ScrollViewer::OnPointerUp(const Point& local) {
+    if (!scrollbarDragging_) return;
+    scrollbarDragging_ = false;
+    Invalidate(AffectsRender);
 }
 
 bool ScrollViewer::OnPointerWheel(float deltaLines) {

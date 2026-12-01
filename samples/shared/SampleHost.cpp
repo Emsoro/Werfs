@@ -411,7 +411,15 @@ WidgetPtr Lock(const std::weak_ptr<Widget>& ref) { return ref.lock(); }
 void UpdateHover(HWND hwnd, Widget* target, int x, int y) {
     WidgetPtr previous = Lock(g.hovered);
     if (previous.get() == target) {
-        if (target && target->Hovered()) target->OnPointerMove(LocalPoint(target, x, y));
+        if (target && target->Hovered()) {
+            // Content-space coordinates, same convention as the press dispatch
+            // (ToLocal) and HitTest: a widget inside a scrolled page must see the
+            // shifted point, or its hover math lands at the wrong row. Delivering
+            // raw points here made moves flip between two coordinate spaces when
+            // the hovered widget was also the pressed one -- a scrollbar thumb
+            // drag alternated between raw and shifted y and flickered.
+            target->OnPointerMove(target->ToLocal(LocalPoint(target, x, y)));
+        }
         return;
     }
     if (previous) previous->OnPointerLeave();
@@ -860,8 +868,14 @@ int RunInternal(HINSTANCE instance, const HostOptions& options, std::shared_ptr<
     if (!options.markupPath.empty()) {
         loaded = LoadWamlFile(options.markupPath);
     } else if (!explicitPath.empty()) {
-        const std::string resolved = ResolveWamlPath(explicitPath);
-        loaded = LoadWamlFile(resolved.empty() ? explicitPath : resolved);
+        // A file dropped onto the exe is usually data for the app, not markup:
+        // let the host consume it and fall back to the embedded resource.
+        if (options.onLaunchFile && options.onLaunchFile(Utf8ToWide(explicitPath))) {
+            loaded = LoadWaml(options.resourceType, options.resourceId, options.relativePath);
+        } else {
+            const std::string resolved = ResolveWamlPath(explicitPath);
+            loaded = LoadWamlFile(resolved.empty() ? explicitPath : resolved);
+        }
     } else {
         loaded = LoadWaml(options.resourceType, options.resourceId, options.relativePath);
     }

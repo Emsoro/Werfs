@@ -7,6 +7,7 @@
 #include <wincodec.h>
 
 #include <d2d1.h>
+#include <d2d1_1.h>
 #include <dwrite.h>
 #include <wrl/client.h>
 
@@ -252,6 +253,17 @@ public:
             return;
         }
         const D2D1_RECT_F dst = RectF(dest);
+        // Minification (zoomed-out pages, oversized photos) smears detail with
+        // plain bilinear; HighQualityCubic prefilters before sampling. It needs
+        // a device context, so fall back to linear on plain render targets.
+        D2D1_BITMAP_INTERPOLATION_MODE mode = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
+        ComPtr<ID2D1DeviceContext> context;
+        if (SUCCEEDED(target->QueryInterface(context.GetAddressOf())) && context) {
+            // The HQ cubic enum lives in the D2D1.1 mode list; the legacy
+            // DrawBitmap accepts it by value, per the D2D docs.
+            mode = static_cast<D2D1_BITMAP_INTERPOLATION_MODE>(
+                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+        }
         // A circular avatar needs the bitmap masked to an ellipse. D2D does that with a
         // layer + geometry mask rather than a clip, because an elliptical clip is not the
         // same thing as an axis-aligned one -- clipping to the bounding box would leave
@@ -282,8 +294,7 @@ public:
                 }
             }
         }
-        target->DrawBitmap(d2dBitmap.Get(), dst, 1.0f,
-                           D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        target->DrawBitmap(d2dBitmap.Get(), dst, 1.0f, mode);
     }
 
     void DrawLine(const Point& a, const Point& b, const Color& c, float width) override {

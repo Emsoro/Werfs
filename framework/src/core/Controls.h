@@ -762,6 +762,9 @@ public:
     Widget* HitTest(const Point& p) override;
     bool OnPointerWheel(float deltaLines) override;
     bool OnKeyDown(int vk) override;
+    void OnPointerDown(const Point& local) override;
+    void OnPointerMove(const Point& local) override;
+    void OnPointerUp(const Point& local) override;
     bool Focusable() const override { return true; }
 
     void ScrollTo(float offset);
@@ -780,6 +783,12 @@ private:
     float offset_ = 0;
     float contentHeight_ = 0;
     float maxScroll_ = 0;
+    // Scrollbar geometry in absolute client coordinates, shared by OnPaint and
+    // the thumb-drag handlers.
+    Rect ScrollbarTrack() const;
+    Rect ScrollbarThumb() const;
+    bool scrollbarDragging_ = false;
+    float scrollbarGrab_ = 0.0f;
 };
 
 // ---------------------------------------------------------------------------

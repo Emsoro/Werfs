@@ -103,6 +103,10 @@ struct HostOptions {
     // The host only owns the shell plumbing (DragAcceptFiles/WM_DROPFILES);
     // deciding what to open stays with the app.
     std::function<void(const std::vector<std::wstring>&)> onFilesDropped;
+    // A PDF dropped onto the exe icon arrives as a bare command-line argument,
+    // which by convention is a WAML path. Give the host a chance to consume it
+    // first (open the document); return true to skip the WAML interpretation.
+    std::function<bool(const std::wstring&)> onLaunchFile;
 };
 
 // Runs the sample until the window closes. `makeVm` returns the root
