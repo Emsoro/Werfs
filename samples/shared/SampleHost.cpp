@@ -76,6 +76,47 @@ struct AppState {
     // DIP scale factor (dpi / 96). Layout and hit testing run in DIPs; window
     // messages carry physical pixels, so every coordinate crosses this scale.
     float scale = 1.0f;
+    // Uploaded GPU copies of large source bitmaps (PDF page renders paint every
+    // frame; re-premultiplying and re-uploading a 14 MB buffer per paint dropped
+    // frames badly). Keyed by object identity + Bitmap::revision, so a recycled
+    // allocation can never satisfy a hit. Must be cleared whenever the D2D
+    // target is recreated, because ID2D1Bitmaps are bound to their target.
+    struct UploadedBitmap {
+        uint64_t revision = 0;
+        ComPtr<ID2D1Bitmap> bitmap;
+    };
+    std::map<const Bitmap*, UploadedBitmap> bitmapCache;
+    std::list<const Bitmap*> bitmapLru; // front = oldest
+    static constexpr size_t kMaxUploadedBitmaps = 6;
+
+    ComPtr<ID2D1Bitmap>* FindUploadedBitmap(const Bitmap* bitmap) {
+        auto it = bitmapCache.find(bitmap);
+        if (it == bitmapCache.end()) return nullptr;
+        if (it->second.revision != bitmap->revision) return nullptr; // stale or recycled
+        bitmapLru.remove(bitmap);
+        bitmapLru.push_back(bitmap);
+        return &it->second.bitmap;
+    }
+
+    void InsertUploadedBitmap(const Bitmap* bitmap, ComPtr<ID2D1Bitmap> uploaded) {
+        auto it = bitmapCache.find(bitmap);
+        if (it != bitmapCache.end()) {
+            bitmapLru.remove(bitmap);
+            bitmapCache.erase(it);
+        }
+        bitmapCache[bitmap] = {bitmap->revision, std::move(uploaded)};
+        bitmapLru.push_back(bitmap);
+        while (bitmapCache.size() > kMaxUploadedBitmaps) {
+            const Bitmap* oldest = bitmapLru.front();
+            bitmapLru.pop_front();
+            bitmapCache.erase(oldest);
+        }
+    }
+
+    void ClearUploadedBitmaps() {
+        bitmapCache.clear();
+        bitmapLru.clear();
+    }
 };
 
 AppState g;
@@ -139,25 +180,30 @@ public:
     }
     void DrawBitmap(const Bitmap* bitmap, const Rect& dest, const Rect* clip) override {
         if (bitmap == nullptr || !bitmap->Valid()) return;
-        // Premultiply on the way in: the decoder hands out straight alpha and D2D wants
-        // premultiplied, or transparent edges show bright fringes.
-        std::vector<uint32_t> premul(bitmap->pixels.size());
-        for (size_t i = 0; i < bitmap->pixels.size(); ++i) {
-            const uint32_t p = bitmap->pixels[i];
-            const uint32_t a = (p >> 24) & 0xFF;
-            const uint32_t r = ((p >> 16) & 0xFF) * a / 255;
-            const uint32_t green = ((p >> 8) & 0xFF) * a / 255;
-            const uint32_t bl = (p & 0xFF) * a / 255;
-            premul[i] = (a << 24) | (r << 16) | (green << 8) | bl;
-        }
         ComPtr<ID2D1Bitmap> d2d;
-        const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-        if (FAILED(app_.target->CreateBitmap(
-                D2D1::SizeU(static_cast<UINT32>(bitmap->width), static_cast<UINT32>(bitmap->height)),
-                premul.data(), static_cast<UINT32>(bitmap->width) * 4, props,
-                d2d.GetAddressOf()))) {
-            return;
+        if (ComPtr<ID2D1Bitmap>* cached = app_.FindUploadedBitmap(bitmap)) {
+            d2d = *cached;
+        } else {
+            // Premultiply on the way in: the decoder hands out straight alpha and D2D wants
+            // premultiplied, or transparent edges show bright fringes.
+            std::vector<uint32_t> premul(bitmap->pixels.size());
+            for (size_t i = 0; i < bitmap->pixels.size(); ++i) {
+                const uint32_t p = bitmap->pixels[i];
+                const uint32_t a = (p >> 24) & 0xFF;
+                const uint32_t r = ((p >> 16) & 0xFF) * a / 255;
+                const uint32_t green = ((p >> 8) & 0xFF) * a / 255;
+                const uint32_t bl = (p & 0xFF) * a / 255;
+                premul[i] = (a << 24) | (r << 16) | (green << 8) | bl;
+            }
+            const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+            if (FAILED(app_.target->CreateBitmap(
+                    D2D1::SizeU(static_cast<UINT32>(bitmap->width), static_cast<UINT32>(bitmap->height)),
+                    premul.data(), static_cast<UINT32>(bitmap->width) * 4, props,
+                    d2d.GetAddressOf()))) {
+                return;
+            }
+            app_.InsertUploadedBitmap(bitmap, d2d);
         }
         if (clip != nullptr) {
             // Circular crop for PersonPicture: an ellipse mask, not an axis-aligned clip,
@@ -310,6 +356,7 @@ void Paint(HWND hwnd) {
     if (hr == D2DERR_RECREATE_TARGET) {
         g.target.Reset();
         g.brushes.clear();
+        g.ClearUploadedBitmaps(); // uploads were bound to the dead target
         InvalidateRect(hwnd, nullptr, FALSE);
     }
 }

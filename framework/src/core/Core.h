@@ -229,8 +229,21 @@ struct Bitmap {
     int width = 0;
     int height = 0;
     std::vector<uint32_t> pixels; // 0xAARRGGBB
+    // Monotonic identity for GPU-side caching: D2DUpload caches the uploaded
+    // ID2D1Bitmap against this value, so anyone who fills or mutates `pixels`
+    // MUST call MarkDirty() afterwards or the stale image keeps being drawn.
+    // The counter is global, so a recycled allocation can never collide with
+    // the revision a cache entry remembers.
+    uint64_t revision = 0;
+    void MarkDirty() { revision = NextRevision(); }
 
     bool Valid() const { return width > 0 && height > 0; }
+
+private:
+    static uint64_t NextRevision() {
+        static uint64_t counter = 0;
+        return ++counter;
+    }
 };
 
 // A render-only affine transform. Animation properties (ScaleX/ScaleY/Rotation
