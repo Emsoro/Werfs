@@ -98,6 +98,11 @@ struct HostOptions {
     // The host clamps and measures the delta; a page that reads a clock itself would
     // drift from the frame it is drawing.
     std::function<bool(float)> onFrame;
+
+    // Called with the full path list when files are dragged onto the window.
+    // The host only owns the shell plumbing (DragAcceptFiles/WM_DROPFILES);
+    // deciding what to open stays with the app.
+    std::function<void(const std::vector<std::wstring>&)> onFilesDropped;
 };
 
 // Runs the sample until the window closes. `makeVm` returns the root

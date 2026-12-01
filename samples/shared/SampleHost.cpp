@@ -596,6 +596,24 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         UpdateHover(hwnd, nullptr, 0, 0);
         return 0;
 
+    case WM_DROPFILES: {
+        // Explorer drops: query all paths, hand them to the app, always finish
+        // the handle so the shell frees its memory.
+        HDROP drop = reinterpret_cast<HDROP>(wp);
+        const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+        std::vector<std::wstring> paths;
+        for (UINT i = 0; i < count; ++i) {
+            const UINT len = DragQueryFileW(drop, i, nullptr, 0);
+            if (len == 0) continue;
+            std::wstring path(len, L'\0');
+            path.resize(DragQueryFileW(drop, i, path.data(), len + 1));
+            paths.push_back(std::move(path));
+        }
+        DragFinish(drop);
+        if (!paths.empty() && g_options.onFilesDropped) g_options.onFilesDropped(paths);
+        return 0;
+    }
+
     case WM_MOUSEWHEEL: {
         // Wheel goes to the widget under the cursor so nested scrollers get it.
         POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -951,6 +969,9 @@ int RunInternal(HINSTANCE instance, const HostOptions& options, std::shared_ptr<
         return 1;
     }
     g.hwnd = hwnd;
+    // Explorer drag-and-drop. Skipped in selftest: the flag survives DestroyWindow
+    // there and tears down after the shell freed its state (access violation at exit).
+    if (!selfTest && g_options.onFilesDropped) DragAcceptFiles(hwnd, TRUE);
 
     if (selfTest) {
         // Build the real HWND + D2D target and paint one frame: this proves the
@@ -991,7 +1012,9 @@ int RunSample(HINSTANCE instance, const HostOptions& options, std::shared_ptr<Re
 
 void Shutdown() {
     // Order matters: bindings in the tree hold raw pointers into the ViewModel's
-    // property sources, so the tree goes first.
+    // property sources, so the tree goes first. Brushes and text formats come
+    // from the render target / factories, so they must be released BEFORE the
+    // objects that created them.
     g.root.reset();
     g_accelerators.clear();
     g.vm.reset();
@@ -999,11 +1022,11 @@ void Shutdown() {
     g.pressed.reset();
     g.focused.reset();
     g.overlayCapture = false;
+    g.brushes.clear();
+    g.formats.clear();
     g.target.Reset();
     g.d2d.Reset();
     g.dwrite.Reset();
-    g.brushes.clear();
-    g.formats.clear();
     g.text = nullptr;
     g.hwnd = nullptr;
 }

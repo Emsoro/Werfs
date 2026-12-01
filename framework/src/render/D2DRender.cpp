@@ -43,6 +43,11 @@ D2D1_COLOR_F ToD2DColor(const Color& c) { return D2D1::ColorF(c.r, c.g, c.b, c.a
 // DWriteTextService
 // ---------------------------------------------------------------------------
 struct DWriteTextService::Impl {
+    // The apartment outlives the factory on purpose: member order puts the
+    // ComScope first, so ~Impl releases the factory while COM is still
+    // initialized. Releasing after CoUninitialize crashed the process at exit
+    // (the static service destructs after its constructor's scope is long gone).
+    ComScope com;
     ComPtr<IDWriteFactory> factory;
     std::map<std::wstring, ComPtr<IDWriteTextLayout>> layouts;
 };
