@@ -102,7 +102,6 @@ private:
                                          reinterpret_cast<BYTE*>(bitmap->pixels.data())))) {
             return nullptr;
         }
-        bitmap->MarkDirty();
         return bitmap;
     }
 
