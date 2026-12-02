@@ -1,0 +1,27 @@
+<?waml version="0.1"?>
+<!--
+  samples/usercontrol — child page hosted inside the main page's editor popup.
+
+  This document is compiled and instantiated by App.cpp's onRootCreated hook and
+  attached to the main tree's named ContentHost ("EditorHost"). It has its OWN
+  data source (sample::ServerEditorVm), so every binding here resolves against
+  that object rather than the main page's ViewModel.
+
+  Save/Cancel are commands supplied by the main VM: Save copies the edited name
+  and port back to the page and closes the popup; Cancel only closes it.
+-->
+<Page Background="CardBackground" Padding="16">
+  <StackPanel Orientation="Vertical" Spacing="8" Width="300">
+    <TextBlock Text="Edit server" FontSize="17" FontWeight="SemiBold"
+               Foreground="TextPrimary"/>
+    <TextBlock Text="Name" FontSize="12" Foreground="TextSecondary"/>
+    <TextBox Text="{Binding Name, Mode=TwoWay}" PlaceholderText="server name"/>
+    <TextBlock Text="Port" FontSize="12" Foreground="TextSecondary"/>
+    <NumberBox Width="120" Text="{Binding PortText, Mode=TwoWay}"/>
+    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right"
+                Margin="0,8,0,0">
+      <Button Content="Save" Command="{Binding SaveCommand}"/>
+      <Button Content="Cancel" Command="{Binding CancelCommand}"/>
+    </StackPanel>
+  </StackPanel>
+</Page>

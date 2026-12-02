@@ -19,6 +19,7 @@
 
 #include "Mvvm.h"
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -107,8 +108,45 @@ private:
     std::shared_ptr<StatusVm> status_;
 };
 
+// A child page's own data source. Two instances are installed into the main page
+// through `DataContext="{Binding LeftVm}"` / `RightVm`, so the panels below them
+// read different objects even though their markup is almost identical.
+class PanelVm final : public wui::ObservableObject {
+public:
+    PanelVm(std::wstring title, std::wstring note) {
+        Title.Set(std::move(title));
+        Note.Set(std::move(note));
+        Make("Title", Title);
+        Make("Note", Note);
+    }
+
+    wui::ObservableProperty<std::wstring> Title{"Title"};
+    wui::ObservableProperty<std::wstring> Note{"Note"};
+};
+
+// The third ViewModel: the root document of ServerEditor.waml. Its Save/Cancel
+// commands are supplied by the main VM, so writing back and closing stay in one
+// place instead of the child reaching into its parent's tree.
+class ServerEditorVm final : public wui::ObservableObject {
+public:
+    ServerEditorVm(wui::RefPtr saveCommand, wui::RefPtr cancelCommand) {
+        SaveCommand.Set(std::move(saveCommand));
+        CancelCommand.Set(std::move(cancelCommand));
+        Make("Name", Name);
+        Make("PortText", PortText);
+        Make("SaveCommand", SaveCommand);
+        Make("CancelCommand", CancelCommand);
+    }
+
+    wui::ObservableProperty<std::wstring> Name{"Name", L"new-server"};
+    wui::ObservableProperty<std::wstring> PortText{"PortText", L"8080"};
+    wui::ObservableProperty<wui::RefPtr> SaveCommand{"SaveCommand"};
+    wui::ObservableProperty<wui::RefPtr> CancelCommand{"CancelCommand"};
+};
+
 // Binds every named element in UserControl.waml:
-//   PageTitle, Blurb, Summary, Cards, CyclePageTitleCommand
+//   PageTitle, Blurb, Summary, Cards, CyclePageTitleCommand,
+//   LeftVm, RightVm, EditorOpen, OpenEditorCommand, SubmittedName, SubmittedPort
 class UserControlVm final : public wui::ObservableObject,
                             private wui::IPropertyObserver,
                             private wui::IListObserver {
@@ -127,12 +165,36 @@ public:
         CardsProperty.Set(cardsStorage_);
         cycleTitle_.Set(std::make_shared<wui::RelayCommand>([this] { CyclePageTitle(); }));
 
+        // Two independent child sources, installed by DataContext bindings in the markup.
+        left_ = std::make_shared<PanelVm>(L"Left data source",
+                                          L"This panel binds LeftVm, not the page.");
+        right_ = std::make_shared<PanelVm>(L"Right data source",
+                                           L"This panel binds RightVm, a different object.");
+        LeftVm.Set(std::static_pointer_cast<wui::RefObject>(left_));
+        RightVm.Set(std::static_pointer_cast<wui::RefObject>(right_));
+
+        // The child WAML page binds these commands. Apply writes back and closes; Close
+        // goes through the callback installed by App.cpp so the overlay is detached by
+        // PopupBase::ClosePopup (a plain IsOpen=false leaves the layer installed).
+        openEditor_.Set(std::make_shared<wui::RelayCommand>([this] { EditorOpen.Set(true); }));
+        closeEditor_.Set(std::make_shared<wui::RelayCommand>([this] { CloseEditor(); }));
+        applyCommand_.Set(std::make_shared<wui::RelayCommand>([this] { ApplyEditor(); }));
+        editor_ = std::make_shared<ServerEditorVm>(applyCommand_.Get(), closeEditor_.Get());
+
         Make("PageTitle", PageTitle);
         Make("Blurb", Blurb);
         Make("Summary", Summary);
         Make("Cards", CardsProperty);
         Make("OnlineCount", OnlineCount);
         Make("CyclePageTitleCommand", cycleTitle_);
+        Make("LeftVm", LeftVm);
+        Make("RightVm", RightVm);
+        Make("EditorOpen", EditorOpen);
+        Make("SubmittedName", SubmittedName);
+        Make("SubmittedPort", SubmittedPort);
+        Make("OpenEditorCommand", openEditor_);
+        Make("ApplyEditorCommand", applyCommand_);
+        Make("CloseEditorCommand", closeEditor_);
 
         // The summary is the only thing that looks at every card. It observes them so an
         // edit on any card is reflected; the cards themselves never talk to the page.
@@ -159,6 +221,12 @@ public:
     const std::shared_ptr<wui::ObservableList<wui::RefObject>>& CardList() const {
         return cardsStorage_;
     }
+    const std::shared_ptr<ServerEditorVm>& EditorVm() const { return editor_; }
+
+    // App.cpp installs this after finding the Flyout in the instantiated tree.
+    void SetEditorCloseCallback(std::function<void()> callback) {
+        closeCallback_ = std::move(callback);
+    }
 
     wui::ObservableProperty<std::wstring> PageTitle{"PageTitle", L"Server fleet"};
     wui::ObservableProperty<std::wstring> Blurb{
@@ -170,6 +238,11 @@ public:
     wui::ObservableProperty<std::wstring> Summary{"Summary"};
     wui::ObservableProperty<std::wstring> OnlineCount{"OnlineCount"};
     wui::ObservableProperty<wui::RefPtr> CardsProperty{"Cards"};
+    wui::ObservableProperty<wui::RefPtr> LeftVm{"LeftVm"};
+    wui::ObservableProperty<wui::RefPtr> RightVm{"RightVm"};
+    wui::ObservableProperty<bool> EditorOpen{"EditorOpen", false};
+    wui::ObservableProperty<std::wstring> SubmittedName{"SubmittedName", L"(none)"};
+    wui::ObservableProperty<std::wstring> SubmittedPort{"SubmittedPort", L"\u2014"};
 
 private:
     void OnSourceChanged(const wui::Value&) override { SyncSummary(); }
@@ -178,6 +251,24 @@ private:
     void CyclePageTitle() {
         titleIndex_ = (titleIndex_ + 1) % static_cast<int>(std::size(kPageTitles));
         PageTitle.Set(kPageTitles[titleIndex_]);
+    }
+
+    void CloseEditor() {
+        if (closeCallback_) closeCallback_();
+        else EditorOpen.Set(false);
+    }
+
+    void ApplyEditor() {
+        if (!editor_) return;
+        SubmittedName.Set(editor_->Name.Get());
+        int port = 0;
+        try {
+            port = std::stoi(editor_->PortText.Get());
+        } catch (...) {
+            port = 0;
+        }
+        SubmittedPort.Set(std::to_wstring(port));
+        CloseEditor();
     }
 
     void SyncSummary() {
@@ -204,7 +295,14 @@ private:
         std::make_shared<wui::ObservableList<wui::RefObject>>();
     std::shared_ptr<ServerVm> alpha_;
     std::shared_ptr<ServerVm> beta_;
+    std::shared_ptr<PanelVm> left_;
+    std::shared_ptr<PanelVm> right_;
+    std::shared_ptr<ServerEditorVm> editor_;
     wui::ObservableProperty<wui::RefPtr> cycleTitle_{"CyclePageTitleCommand"};
+    wui::ObservableProperty<wui::RefPtr> openEditor_{"OpenEditorCommand"};
+    wui::ObservableProperty<wui::RefPtr> applyCommand_{"ApplyEditorCommand"};
+    wui::ObservableProperty<wui::RefPtr> closeEditor_{"CloseEditorCommand"};
+    std::function<void()> closeCallback_;
     int titleIndex_ = 0;
 };
 

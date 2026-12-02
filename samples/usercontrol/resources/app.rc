@@ -9,6 +9,7 @@ IDI_APP  ICON  "app.ico"
 
 // The sample's markup, compiled in as RCDATA under a private type name.
 IDR_WAML_USERCONTROL  WAML_DOC  "../UserControl.waml"
+IDR_WAML_SERVER_EDITOR  WAML_DOC  "../ServerEditor.waml"
 
 // Manifest: deliberately NOT in the .rc. It goes through the linker's
 // /MANIFESTINPUT: so the linker injects trustInfo itself.

@@ -12,9 +12,10 @@
 // ---------------------------------------------------------------------------
 #define WAML_RESOURCE_TYPE  L"WAML_DOC"
 
-// Numeric ids for the packaged documents. 106 is outside the range used by the
-// other samples, so tools that load several pages cannot mix them up.
+// Numeric ids for the packaged documents. 106/107 are outside the range used by
+// the other samples, so tools that load several pages cannot mix them up.
 #define IDR_WAML_USERCONTROL    106
+#define IDR_WAML_SERVER_EDITOR  107
 
 // Icons.
 #define IDI_APP                 206
@@ -29,7 +30,7 @@
 #define WUI_VERSION_MINOR 14
 #endif
 #ifndef WUI_VERSION_PATCH
-#define WUI_VERSION_PATCH 3
+#define WUI_VERSION_PATCH 4
 #endif
 #ifndef WUI_VERSION_BUILD
 #define WUI_VERSION_BUILD 0

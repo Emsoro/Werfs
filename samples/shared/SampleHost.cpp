@@ -920,6 +920,7 @@ int RunInternal(HINSTANCE instance, const HostOptions& options, std::shared_ptr<
 
     g.root = doc->Instantiate(&text);
     if (g.vm) g.root->SetDataContext(std::static_pointer_cast<RefObject>(g.vm));
+    if (options.onRootCreated) options.onRootCreated(g.root.get());
 
     // A page that can switch themes names the bool property that decides it.
     // Resolving it here (rather than at first paint) turns a typo into a startup

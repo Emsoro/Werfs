@@ -4,7 +4,7 @@
 
 用声明式的 WAML 描述界面，用 C++20 编写逻辑，用 MVVM 连接两者。所有渲染、布局、输入、焦点都由自研的 C++ 引擎完成 —— 没有 WebView、没有 .NET、没有 Qt、没有 JS 引擎。产物是单文件 exe。
 
-> 版本 **0.14.3.0** · MIT · Windows 10/11 x64
+> 版本 **0.14.4.0** · MIT · Windows 10/11 x64
 
 ---
 
@@ -109,14 +109,14 @@ pwsh -File build.ps1 all -Clean   # 清空输出目录后重建
 | `list` | `waml_list.exe` | 只构集合与布局示例 |
 | `binding` | `waml_binding.exe` | 只构绑定模式示例（四种模式对照） |
 | `theming` | `waml_theming.exe` | 只构主题示例（token + 实时 Light/Dark） |
-| `usercontrol` | `waml_usercontrol.exe` | 只构组件作用域示例（一份模板、三份数据源） |
+| `usercontrol` | `waml_usercontrol.exe` | 只构组件作用域示例（两份内嵌 VM + 第二个 WAML 子页回传） |
 | `charts` | `waml_charts.exe` | 只构图表示例（百万点实时流 + 50 柱/50 线 + K 线时间范围 + 视口暂停） |
 | `animation` | `waml_animation.exe` | 只构动效示例（四种等待动画 + 阻尼移动/渐隐渐显/缩放 + 注入式帧时钟） |
 | `editor` | `waml_editor.exe` | 只构编辑器示例（菜单/工具栏/多标签/文件对话框） |
 | `basic_py` | `_wui.pyd` `waml_basic_py.exe` | Python 驱动 MVVM 示例（经 CMake 构建，详见下文） |
 | `all` | 全部 | 示例 + 全部工具与测试 |
 | `debug` | 各示例 | 符号 + WAML 读磁盘，改界面免重编 |
-| `tests` | `waml_tests.exe` | 268 个用例 |
+| `tests` | `waml_tests.exe` | 285 个用例 |
 | `bench` | `waml_bench.exe` | 性能基线 |
 | `snapshot` | `waml_snapshot.exe` | D2D 渲染 + 确定性校验 |
 | `interact` | `waml_interact.exe` | 无窗口输入驱动 |
@@ -147,7 +147,7 @@ pwsh -File build.ps1 all
 
 单一来源，CI 可用同名环境变量覆盖：
 
-当前默认版本为 `0.14.3.0`。CI 可用同名环境变量覆盖任意字段：
+当前默认版本为 `0.14.4.0`。CI 可用同名环境变量覆盖任意字段：
 
 ```powershell
 $env:WUI_VERSION_BUILD = '1'
@@ -215,9 +215,9 @@ samples/                ← 示例，单向依赖框架
     basic/                 **已实现** 基础控件：TextBlock/Button/TextBox/CheckBox/Border
     list/                  **已实现** 集合与布局：ListBox + Grid/WrapPanel/Canvas/VariableSizedWrapGrid/Viewbox/Expander/TabView
     editor/                **已实现** 集成：菜单 + 工具栏 + 多标签 + 未保存提示 + 文件对话框
-    binding/               **已实现** 四种绑定模式对照（含 FallbackValue / LostFocus）
+    binding/               **已实现** 四种绑定模式 + 表单校验（Required/正则/范围/自定义规则）
     theming/               **已实现** Light/Dark 实时切换与 token 面板
-    usercontrol/           **已实现** 父子组件、三层独立数据源（页面 → 卡片 → 徽章）
+    usercontrol/           **已实现** 三层独立数据源 + 主 WAML 内嵌两 VM + ServerEditor.waml 子页回传
     animation/             **已实现** 四种等待动画 + 阻尼移动 / 渐隐渐显 / 缩放三种组件变换
     basic_py/              **已实现** Python ViewModel 驱动 UI（main.py / wui.py / native 桥接 / exe 启动器）
 
@@ -239,18 +239,23 @@ tests/   bench/   tools/     ← 框架级工具，不依赖示例
 | 1 | `basic` | **基础控件**：TextBlock / Button / TextBox / CheckBox / Border，单一数据源 | **已实现** |
 | 2 | `list` | **集合 + 布局**：ListBox/DataTemplate、Grid、WrapPanel、VariableSizedWrapGrid、Canvas、Viewbox、Expander、TabView | **已实现** |
 | 3 | `editor` | **集成**：菜单栏 + 工具栏 + 多标签 + 未保存提示 + 文件对话框 | **已实现** |
-| 4 | `binding` | **绑定对照**：四种模式并排、StringFormat、FallbackValue、LostFocus | **已实现** |
+| 4 | `binding` | **绑定对照 + 表单校验**：四种模式并排、StringFormat、FallbackValue、LostFocus；Required/正则/范围/自定义规则，红框与必填标记由 VM 统一产出 | **已实现** |
 | 5 | `theming` | **主题**：12 个 token 面板、Light/Dark 实时切换、字面量对照 | **已实现** |
-| 6 | `usercontrol` | **父子组件 + 三层独立数据源**：页面 → 每行卡片 → 卡片内徽章 | **已实现** |
+| 6 | `usercontrol` | **父子组件 + 三层独立数据源**：页面 → 每行卡片 → 徽章；主 WAML 再嵌 `LeftVm`/`RightVm`，按钮打开 `ServerEditor.waml` 子页（第三个 VM）并回传结果 | **已实现** |
 | 7 | `animation` | **四种主流等待动画**：Windows 式转圈 / 四竖条 / 五球越顶回队首 / 三点弹跳，共用一个注入式相位 | **已实现** |
 | 8 | `basic_py` | **Python 驱动 MVVM**：ViewModel 用 Python 写，C++ 只做 UI 引擎 | **已实现**（经 CMake 构建） |
 | 9 | `charts` | **成本**：百万点实时流、四种降采样、实测帧率 | **已实现** |
 
-九个示例分工明确：`basic` 是**入门页**（五个控件、一个数据源，看完就会写第一段 WAML），`list` 是**布局验收现场**（六个面板装进一个真实页面，也因此暴露了 `auto` 列宽、跨行重叠、文字换行三个缺陷），`editor` 是**集成点**（把文件对话框、菜单、工具栏、标签页、模态确认串成一个能真用的窗口），`binding` 是**行为对照**（同一个属性四种绑法并排，差异肉眼可见），`theming` 是**颜色分层**（token 跟主题走、字面量不动），`usercontrol` 是**数据源分层**（一份模板三份数据，卡片内嵌的徽章读卡片而不是页面），`animation` 是**时间边界**（一个注入的 `dt` 同时驱动四种等待动画和三种组件属性变换，暂停即冻结、快照仍确定性），`charts` 是**成本**（同一份百万点数据，开与不关降采样的帧时间当场量给你看），`basic_py` 是**语言边界**（ViewModel 用 Python 写，UI 引擎与绑定仍是 C++）。
+九个示例分工明确：`basic` 是**入门页**（五个控件、一个数据源，看完就会写第一段 WAML），`list` 是**布局验收现场**（六个面板装进一个真实页面，也因此暴露了 `auto` 列宽、跨行重叠、文字换行三个缺陷），`editor` 是**集成点**（把文件对话框、菜单、工具栏、标签页、模态确认串成一个能真用的窗口），`binding` 是**行为对照 + 校验最佳实践**（四种绑法并排；规则集中在 VM，WAML 只绑定 UI-ready 的错误文本、红框颜色和 `!` 标记），`theming` 是**颜色分层**（token 跟主题走、字面量不动），`usercontrol` 是**数据源分层与页面组合**（一份模板三份数据，主 WAML 内嵌两个 VM，第二个 WAML 子页带第三个 VM 并把结果回传给主 VM），`animation` 是**时间边界**（一个注入的 `dt` 同时驱动四种等待动画和三种组件属性变换，暂停即冻结、快照仍确定性），`charts` 是**成本**（同一份百万点数据，开与不关降采样的帧时间当场量给你看），`basic_py` 是**语言边界**（ViewModel 用 Python 写，UI 引擎与绑定仍是 C++）。
 
 > `files` 示例**已并入 `editor`**：它原本的四个区块（打开 / 另存为 / 选文件夹 / 读取预览）里，前三个和第四个都是编辑器的正常功能；单独做一个示例只会变成「按钮 → 弹框 → 显示路径」的纯演示，没有真实用途来暴露接线错误。
 
 所有示例共用 `samples/shared/SampleHost`（Win32 窗口 + D2D + DPI + 输入分发 + 浮层分派），示例本身只提供 WAML、ViewModel 和标题。加一个新示例 = 新建目录 + 三件套 + 在 `build.ps1` 的注册表加一行。详细规划见 `CODE_PLAN.md` §10a。
+
+两处值得照抄的组合方式：
+
+- **第二个 WAML + 第三个 VM**：`usercontrol` 的 `HostOptions::onRootCreated` 在主树实例化后编译 `ServerEditor.waml`，把它设成自己的 `DataContext`，再塞进主页面命名的 `wui/ContentHost`。子页 Save 通过主 VM 提供的命令回写，主页面立刻显示结果；`Popup` 关闭走 `PopupBase::ClosePopup()`，不留悬空浮层。
+- **表单校验**：`binding` 把规则做成 `FieldRule`（`Required` / `RegexMatch` / `Range` / `LambdaRule`）组合在 VM 的 `FieldState` 里；字段变化后只产出错误文本、边框颜色和 `!` 标记供 WAML 绑定。标记在字段被触碰或点击「Show all errors」后才出现，`SubmitCommand.CanExecute` 与 `CanSubmit` 同步，标记和红框都不是在标记语言里写 if。
 
 ### 控件覆盖范围
 
@@ -273,7 +278,7 @@ tests/   bench/   tools/     ← 框架级工具，不依赖示例
 |---|---|
 | `waml_basic.exe` / `waml_list.exe` / `waml_binding.exe` / `waml_theming.exe` / `waml_usercontrol.exe` / `waml_editor.exe` / `waml_charts.exe` / `waml_animation.exe` | 真实 Win32 窗口 |
 | `<sample>.exe --selftest` | 无窗口自检，写 `selftest.log`，退出码表示结果 |
-| `waml_tests.exe` | 268 个单元/集成用例 |
+| `waml_tests.exe` | 285 个单元/集成用例 |
 | `waml_interact.exe <页面.waml>` | 无窗口驱动真实输入（点击、键盘、菜单、对话框）；按文件名分派到对应页面的检查 |
 | `waml_snapshot.exe` | D2D 渲染 + 确定性校验（两次渲染 SHA 必须相同） |
 | `waml_probe.exe` | 资源与交付模式门禁（缺失资源、陈旧 `.res`、权限标记） |

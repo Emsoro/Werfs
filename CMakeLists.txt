@@ -112,7 +112,7 @@ function(add_sample NAME)
         OUTPUT ${res}
         COMMAND rc /nologo /fo${res}
                 /dWUI_VERSION_MAJOR=0 /dWUI_VERSION_MINOR=14
-                /dWUI_VERSION_PATCH=1 /dWUI_VERSION_BUILD=0
+                /dWUI_VERSION_PATCH=4 /dWUI_VERSION_BUILD=0
                 ${dir}/resources/app.rc
         DEPENDS ${dir}/resources/app.rc
         COMMENT "Compiling ${NAME} resources"

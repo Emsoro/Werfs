@@ -452,6 +452,7 @@ void ScrollViewer::OnPointerMove(const Point& local) {
 }
 
 void ScrollViewer::OnPointerUp(const Point& local) {
+    (void)local;
     if (!scrollbarDragging_) return;
     scrollbarDragging_ = false;
     Invalidate(AffectsRender);
@@ -4587,6 +4588,25 @@ bool BreadcrumbBar::OnKeyDown(int vk) {
     Commit(std::clamp(current + (vk == KeyRight ? 1 : -1), 0,
                       static_cast<int>(items.size()) - 1));
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// ContentHost
+// ---------------------------------------------------------------------------
+void ContentHost::SetContent(WidgetPtr content) {
+    ClearChildren();
+    if (content) AddChild(content);
+    Invalidate(AffectsMeasure | AffectsRender);
+}
+
+void ContentHost::OnSlotChanged(int slot, const Value& value) {
+    Widget::OnSlotChanged(slot, value);
+    if (slot != SlotOf("Content")) return;
+    // A page can also supply the child from a ViewModel as a Ref. Programmatic
+    // SetContent (used by apps that compile a second WAML) wins on later calls.
+    if (value.type == VType::Ref) {
+        SetContent(std::dynamic_pointer_cast<Widget>(value.ref));
+    }
 }
 
 // ---------------------------------------------------------------------------

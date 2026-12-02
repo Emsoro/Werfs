@@ -628,6 +628,16 @@ void TypeRegistry::RegisterBuiltins() {
         add(t);
     }
     {
+        auto t = std::make_shared<TypeInfo>("wui/ContentHost", ContentModel::SingleChild,
+                                            []() -> WidgetPtr { return std::make_shared<ContentHost>(); });
+        AddLayoutProps(*t);
+        // A second WAML document can be supplied from the app (SetContent) or as a
+        // Ref from a ViewModel; the host participates in normal layout/hit-test.
+        t->Prop("Content", VType::Ref, Value::Null(), AffectsMeasure | AffectsRender,
+                BindingMode::OneWay);
+        add(t);
+    }
+    {
         auto t = std::make_shared<TypeInfo>("wui/ContentDialog", ContentModel::None,
                                             []() -> WidgetPtr { return std::make_shared<ContentDialog>(); });
         AddLayoutProps(*t);

@@ -1580,6 +1580,17 @@ private:
 // Shown by the host when `IsOpen` becomes true; the host owns the overlay so a
 // dialog declared inside a scroller still covers the window.
 // ---------------------------------------------------------------------------
+// Hosts a widget subtree instantiated elsewhere (typically a second WAML
+// document with its own DataContext). The child is a normal child for layout,
+// paint and hit-testing; the host only gives the app a named place to attach it
+// after the main tree is built.
+class ContentHost final : public Widget {
+public:
+    void SetContent(WidgetPtr content);
+    void OnSlotChanged(int slot, const Value& value) override;
+    void OnPaint(PaintCtx&, const ThemePalette&) override {}
+};
+
 class ContentDialog : public Widget {
 public:
     ContentDialog();

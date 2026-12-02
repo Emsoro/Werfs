@@ -115,6 +115,94 @@
         </StackPanel>
       </Border>
 
+      <!-- ================= 4. Form submit + validation ================= -->
+      <Border Background="CardBackground" BorderBrush="CardBorder" BorderThickness="1"
+              CornerRadius="8" Padding="16">
+        <StackPanel Orientation="Vertical" Spacing="10">
+          <TextBlock Text="4 · Form submit + validation" FontSize="17"
+                     FontWeight="SemiBold" Foreground="TextPrimary"/>
+          <TextBlock Text="Rules live in the ViewModel. The markup only binds values and the UI-ready colours/markers they produce: no validation logic, no converters, and errors go live once a field has been touched."
+                     FontSize="12" Foreground="TextSecondary" TextWrapping="Wrap"/>
+
+          <!-- Email: required + email format -->
+          <StackPanel Orientation="Vertical" Spacing="4">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="Email" FontSize="13" FontWeight="SemiBold" Foreground="TextPrimary"/>
+              <TextBlock Text="{Binding EmailMarker}" FontSize="13" FontWeight="Bold"
+                         Foreground="{Binding ErrorForeground}"/>
+            </StackPanel>
+            <!-- TextBox has no BorderBrush, so the Border around it carries the
+                 bound brush; the inner box suppresses its own frame. -->
+            <Border Background="ControlFill" BorderBrush="{Binding EmailBorderColor}"
+                    BorderThickness="2" CornerRadius="6">
+              <TextBox Text="{Binding Email, Mode=TwoWay}" BorderThickness="0"
+                       PlaceholderText="you@example.com" Height="32"/>
+            </Border>
+            <TextBlock Text="{Binding EmailError}" FontSize="11"
+                       Foreground="{Binding ErrorForeground}" TextWrapping="Wrap"/>
+          </StackPanel>
+
+          <!-- Age: required + integer range 18-120 -->
+          <StackPanel Orientation="Vertical" Spacing="4">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="Age" FontSize="13" FontWeight="SemiBold" Foreground="TextPrimary"/>
+              <TextBlock Text="{Binding AgeMarker}" FontSize="13" FontWeight="Bold"
+                         Foreground="{Binding ErrorForeground}"/>
+            </StackPanel>
+            <Border Background="ControlFill" BorderBrush="{Binding AgeBorderColor}"
+                    BorderThickness="2" CornerRadius="6">
+              <TextBox Text="{Binding Age, Mode=TwoWay}" BorderThickness="0"
+                       PlaceholderText="18 - 120" Height="32"/>
+            </Border>
+            <TextBlock Text="{Binding AgeError}" FontSize="11"
+                       Foreground="{Binding ErrorForeground}" TextWrapping="Wrap"/>
+          </StackPanel>
+
+          <!-- Website: optional, but a non-empty value must be a URL -->
+          <StackPanel Orientation="Vertical" Spacing="4">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="Website (optional)" FontSize="13" FontWeight="SemiBold"
+                         Foreground="TextPrimary"/>
+              <TextBlock Text="{Binding WebsiteMarker}" FontSize="13" FontWeight="Bold"
+                         Foreground="{Binding ErrorForeground}"/>
+            </StackPanel>
+            <Border Background="ControlFill" BorderBrush="{Binding WebsiteBorderColor}"
+                    BorderThickness="2" CornerRadius="6">
+              <TextBox Text="{Binding Website, Mode=TwoWay}" BorderThickness="0"
+                       PlaceholderText="https://example.com" Height="32"/>
+            </Border>
+            <TextBlock Text="{Binding WebsiteError}" FontSize="11"
+                       Foreground="{Binding ErrorForeground}" TextWrapping="Wrap"/>
+          </StackPanel>
+
+          <!-- Username: required + a custom (lambda) rule -->
+          <StackPanel Orientation="Vertical" Spacing="4">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="Username" FontSize="13" FontWeight="SemiBold" Foreground="TextPrimary"/>
+              <TextBlock Text="{Binding UsernameMarker}" FontSize="13" FontWeight="Bold"
+                         Foreground="{Binding ErrorForeground}"/>
+            </StackPanel>
+            <Border Background="ControlFill" BorderBrush="{Binding UsernameBorderColor}"
+                    BorderThickness="2" CornerRadius="6">
+              <TextBox Text="{Binding Username, Mode=TwoWay}" BorderThickness="0"
+                       PlaceholderText="at least 3 characters, no 'admin'" Height="32"/>
+            </Border>
+            <TextBlock Text="{Binding UsernameError}" FontSize="11"
+                       Foreground="{Binding ErrorForeground}" TextWrapping="Wrap"/>
+          </StackPanel>
+
+          <!-- Submit is disabled while any rule fails; the second button is the
+               invalid-submit attempt: it touches every field to reveal errors. -->
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button Content="Submit" Command="{Binding SubmitCommand}"
+                    IsEnabled="{Binding CanSubmit}"/>
+            <Button Content="Show all errors" Command="{Binding ShowErrorsCommand}"/>
+          </StackPanel>
+          <TextBlock Text="{Binding FormStatus}" FontSize="13" Foreground="TextPrimary"
+                     TextWrapping="Wrap"/>
+        </StackPanel>
+      </Border>
+
       <!-- ================= Footer ================= -->
       <TextBlock Text="One data source, four modes. See samples/theming for the other half of MVVM: values that are not data at all."
                  FontSize="12" Foreground="TextSecondary" TextWrapping="Wrap"

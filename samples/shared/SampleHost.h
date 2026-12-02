@@ -105,6 +105,12 @@ struct HostOptions {
     // Called with the full path list when files are dragged onto the window.
     // The host only owns the shell plumbing (DragAcceptFiles/WM_DROPFILES);
     // deciding what to open stays with the app.
+    // Called once after the main WAML tree is instantiated AND its root
+    // DataContext is attached, before the first measure/paint. Apps that compose
+    // a second WAML document with a different ViewModel use this hook to attach
+    // it to a named ContentHost; the host remains the only owner of the root.
+    std::function<void(wui::Widget*)> onRootCreated;
+
     std::function<void(const std::vector<std::wstring>&)> onFilesDropped;
     // A PDF dropped onto the exe icon arrives as a bare command-line argument,
     // which by convention is a WAML path. Give the host a chance to consume it

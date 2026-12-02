@@ -44,6 +44,56 @@
         </StackPanel>
       </Border>
 
+      <!-- ============ Two embedded child data sources ============
+           Each panel installs its OWN ViewModel by binding DataContext, so the two
+           TextBlocks below resolve against LeftVm / RightVm instead of the page. -->
+      <StackPanel Orientation="Horizontal" Spacing="16">
+        <Border DataContext="{Binding LeftVm}" Background="CardBackground"
+                BorderBrush="CardBorder" BorderThickness="1" CornerRadius="8" Padding="14"
+                Width="320">
+          <StackPanel Orientation="Vertical" Spacing="6">
+            <TextBlock Text="{Binding Title}" FontSize="16" FontWeight="SemiBold"
+                       Foreground="TextPrimary"/>
+            <TextBlock Text="{Binding Note}" FontSize="12" Foreground="TextSecondary"
+                       TextWrapping="Wrap"/>
+          </StackPanel>
+        </Border>
+        <Border DataContext="{Binding RightVm}" Background="CardBackground"
+                BorderBrush="CardBorder" BorderThickness="1" CornerRadius="8" Padding="14"
+                Width="320">
+          <StackPanel Orientation="Vertical" Spacing="6">
+            <TextBlock Text="{Binding Title}" FontSize="16" FontWeight="SemiBold"
+                       Foreground="TextPrimary"/>
+            <TextBlock Text="{Binding Note}" FontSize="12" Foreground="TextSecondary"
+                       TextWrapping="Wrap"/>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+
+      <!-- ============ Editor from a SECOND WAML document ============
+           The button sets EditorOpen; App.cpp attaches the compiled child page to
+           EditorHost through onRootCreated. Save writes back and closes the popup. -->
+      <Border Background="CardBackground" BorderBrush="CardBorder" BorderThickness="1"
+              CornerRadius="8" Padding="16">
+        <StackPanel Orientation="Vertical" Spacing="8">
+          <TextBlock Text="Child-page editor" FontSize="15" FontWeight="SemiBold"
+                     Foreground="TextPrimary"/>
+          <Button Content="Open editor" Command="{Binding OpenEditorCommand}"/>
+          <!-- The Flyout is the popup surface: its named ContentHost is filled by
+               App.cpp's onRootCreated hook. Hidden here because the button above
+               opens it through EditorOpen. -->
+          <Flyout x:Name="EditorFlyout" Content="Edit server" HorizontalAlignment="Left"
+                  Visibility="Collapsed" IsOpen="{Binding EditorOpen, Mode=TwoWay}">
+            <ContentHost x:Name="EditorHost" Width="320"/>
+          </Flyout>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="Submitted:" FontSize="12" Foreground="TextSecondary"/>
+            <TextBlock Text="{Binding SubmittedName}" FontSize="12" Foreground="TextPrimary"/>
+            <TextBlock Text="{Binding SubmittedPort}" FontSize="12" Foreground="TextPrimary"/>
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
       <!-- ================= The component, once per item =================
            One template, three instances, three independent sources. The template says what
            a card IS; the list says how many there are.

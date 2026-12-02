@@ -1109,6 +1109,46 @@ int RunBindingChecks(Widget* root, const std::shared_ptr<sample::BindingVm>& vm)
         if (resetBtn) Expect(resetBtn->Bounds().h >= 28.0f, "the reset button has a usable height");
     }
 
+    std::printf("\n[9] form validation: touched errors, red borders, custom rule, submit\n");
+    {
+        Widget* showErrors = ButtonWithText(root, L"Show all errors");
+        Widget* submit = ButtonWithText(root, L"Submit");
+        Expect(showErrors != nullptr && submit != nullptr, "found the form buttons");
+        // The form lives at the bottom of a scrolling page; give the tree its
+        // full height BEFORE hit-testing the button, or the click lands nowhere.
+        root->ForceLayout(Size{840, 1600});
+        if (showErrors) ClickAt(root, showErrors);
+        Expect(!vm->CanSubmit.Get(), "an empty required form cannot be submitted");
+        Expect(vm->Email().Marker.Get() == L"!", "the required marker is shown after Show errors");
+        Expect(!vm->Email().Error.Get().empty(), "the email error text is populated");
+        Expect(vm->Email().BorderColor.Get().r > 0.8f &&
+                   vm->Email().BorderColor.Get().g < 0.3f,
+               "the invalid email border is red");
+        Expect(vm->Website().Error.Get().empty(), "the optional field stays valid while empty");
+        if (submit) {
+            Expect(!submit->Get<bool>(submit->SlotOf("IsEnabled")),
+                   "the Submit button is disabled while errors remain");
+        }
+
+        vm->Username().Value.Set(L"admin");
+        Expect(vm->Username().Error.Get().find(L"reserved") != std::wstring::npos,
+               "the custom lambda rule rejected the reserved name");
+
+        vm->Email().Value.Set(L"ada@example.com");
+        vm->Age().Value.Set(L"36");
+        vm->Website().Value.Set(L"https://example.com");
+        vm->Username().Value.Set(L"grace");
+        Expect(vm->CanSubmit.Get(), "all rules pass once the fields are valid");
+        Expect(vm->Email().BorderColor.Get().g > 0.3f, "the border returned to neutral");
+        if (submit) {
+            root->ForceLayout(Size{840, 1600});
+            Expect(submit->Get<bool>(submit->SlotOf("IsEnabled")), "Submit is enabled");
+            ClickAt(root, submit);
+        }
+        Expect(vm->FormStatus.Get().find(L"Submitted") != std::wstring::npos,
+               "submitting a valid form reports the captured values");
+    }
+
     std::printf("\n%s\n", g_failures == 0 ? "INTERACTION OK" : "INTERACTION FAILED");
     return g_failures == 0 ? 0 : 1;
 }
@@ -1243,6 +1283,34 @@ int RunImeChecks(Widget* root) {
     return g_failures == 0 ? 0 : 1;
 }
 
+// Mirrors App.cpp's onRootCreated hook so the headless driver sees the SAME
+// composed tree: a second WAML document with a third ViewModel, attached to the
+// main page's named ContentHost. Keeping the CompiledDocument alive matters:
+// widget trees outlive the document that produced them.
+static std::shared_ptr<CompiledDocument> g_userControlEditorDoc;
+
+static void AttachUserControlEditor(Widget* root,
+                                    const std::shared_ptr<sample::UserControlVm>& vm) {
+    // 107 is IDR_WAML_SERVER_EDITOR in UserControlResource.h; including that header
+    // here would redefine IDI_APP from BasicResource.h.
+    const auto loaded = LoadWaml(L"WAML_DOC", 107,
+                                 "samples\\usercontrol\\ServerEditor.waml");
+    if (!loaded.ok) return;
+    ParseOptions options;
+    options.fileName = loaded.FileName();
+    DiagnosticBag bag;
+    g_userControlEditorDoc = CompileWaml(loaded.text, options, bag);
+    if (!g_userControlEditorDoc) return;
+    WidgetPtr child = g_userControlEditorDoc->Instantiate(TextSystem::Get());
+    child->SetDataContext(std::static_pointer_cast<RefObject>(vm->EditorVm()));
+    if (auto* host = dynamic_cast<ContentHost*>(root->FindByName("EditorHost"))) {
+        host->SetContent(std::move(child));
+    }
+    if (auto* flyout = dynamic_cast<PopupBase*>(root->FindByName("EditorFlyout"))) {
+        vm->SetEditorCloseCallback([flyout] { flyout->ClosePopup(); });
+    }
+}
+
 // Checks for samples/usercontrol/UserControl.waml.
 //
 // This page exists for ONE claim: a subtree can bind against a data source different from
@@ -1355,6 +1423,59 @@ int RunUserControlChecks(Widget* root, const std::shared_ptr<sample::UserControl
             const Rect b = listBox->ItemWidgetAt(1)->Bounds();
             Expect(a.y != b.y, "the rows have different positions");
         }
+    }
+
+    std::printf("\n[7] two embedded VMs and a child WAML page write back\n");
+    {
+        Expect(vm->LeftVm.Get() != nullptr && vm->RightVm.Get() != nullptr,
+               "the page exposes two child ViewModels");
+        Expect(vm->LeftVm.Get() != vm->RightVm.Get(),
+               "and they are two different objects");
+        auto* host = dynamic_cast<ContentHost*>(root->FindByName("EditorHost"));
+        Expect(host != nullptr && !host->Children().empty(),
+               "App.cpp's onRootCreated attached the compiled child WAML");
+        auto* flyout = dynamic_cast<PopupBase*>(root->FindByName("EditorFlyout"));
+        Expect(flyout != nullptr, "the modal editor popup exists");
+
+        if (auto* open = ButtonWithText(root, L"Open editor")) {
+            ClickAt(root, open);
+            root->ForceLayout(Size{760, 620});
+        }
+        Expect(vm->EditorOpen.Get(), "the button opened the child page");
+        OverlayLayer* layer = root->Overlay();
+        Expect(layer != nullptr, "the popup installed an overlay layer");
+        Widget* content = layer ? layer->Content() : nullptr;
+        Expect(content != nullptr, "the overlay carries the child widget tree");
+        Widget* save = content ? ButtonWithText(content, L"Save") : nullptr;
+        Expect(save != nullptr, "the child WAML's Save button is live");
+
+        // Drive the button through the overlay's own hit-test: that is the only
+        // way to prove the child page's command is reachable from the UI.
+        vm->EditorVm()->Name.Set(L"edge");
+        vm->EditorVm()->PortText.Set(L"9443");
+        if (layer && save) {
+            const Rect b = save->Bounds();
+            const Point p{b.x + b.w * 0.5f, b.y + b.h * 0.5f};
+            layer->OnPointerMove(p);
+            layer->OnPointerDown(p);
+            layer->OnPointerUp(p);
+        }
+        Expect(!vm->EditorOpen.Get(), "Save closed the child page");
+        Expect(vm->SubmittedName.Get() == L"edge", "the main VM received the name");
+        Expect(vm->SubmittedPort.Get() == L"9443", "the main VM received the port");
+
+        bool shown = false;
+        std::function<void(Widget*)> visit = [&](Widget* w) {
+            if (!w) return;
+            const int slot = w->SlotOf("Text");
+            if (slot >= 0 && w->RawSlot(slot).type == VType::Text &&
+                w->Get<std::wstring>(slot) == L"edge") {
+                shown = true;
+            }
+            for (auto& c : w->Children()) visit(c.get());
+        };
+        visit(root);
+        Expect(shown, "the main page displays the submitted data");
     }
 
     std::printf("\n%s\n", g_failures == 0 ? "INTERACTION OK" : "INTERACTION FAILED");
@@ -1857,6 +1978,7 @@ int main(int argc, char** argv) {
         auto vm = std::make_shared<sample::UserControlVm>();
         WidgetPtr root = doc->Instantiate(&text);
         root->SetDataContext(std::static_pointer_cast<RefObject>(vm));
+        AttachUserControlEditor(root.get(), vm);
         root->ForceLayout(Size{760, 620});
         return RunUserControlChecks(root.get(), vm);
     }
