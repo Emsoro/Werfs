@@ -12,7 +12,7 @@
 
 **Werfs = WAML（声明式界面） + C++20（自绘引擎） + MVVM（数据绑定），目标是做成完整的控件图库（Gallery）：每个控件都有可运行、可交互、可阅读代码的示例页。**
 
-当前 0.14.4.0 已完成**地基 + 布局层 + 应用外壳 + 样式与触发器 + 绑定/主题示例 + 列表虚拟化 + 图表与降采样 + Python 驱动的 MVVM 示例（`basic_py`）**：框架与示例分离、WAML 解析/校验/实例化、四种绑定模式（含 `FallbackValue` 与 `UpdateSourceTrigger=LostFocus`）、**浮层子系统（菜单含二/三级子菜单、工具栏溢出、模态）**、**56 个控件**（含六个布局面板、十个外壳控件、P0 补齐的 17 个、P1 的 8 个、图表的 `Chart`/`ChartPlot`，以及 `LoadingSpinner`/`AppBarToggleButton`/`BreadcrumbBar`/`RatingControl`/`SvgImage`）、**`Style`/`Setter`、`ResourceDictionary` 与 `Trigger`（可 `BasedOn`，触发器运行期求值并可恢复）**、**`ListBox` 纵向固定行高虚拟化（§7.29）**、**`TreeView` 层级列表（§7.36）**、**图表、实时流与四种降采样（§7.30）**、**Python 驱动的 MVVM 边界（§10d）**、两种渲染后端、**285 个测试**全绿，并交付 **9 个可独立运行的示例**（`basic` / `list` / `editor` / `binding` / `theming` / `usercontrol` / `charts` / `animation` / `basic_py`，最后一个的 ViewModel 在 Python 里）共用一套宿主。
+当前 0.14.4.0 已完成**地基 + 布局层 + 应用外壳 + 样式与触发器 + 绑定/主题示例 + 列表虚拟化 + 图表与降采样 + Python 驱动的 MVVM 示例（`basic_py`）**：框架与示例分离、WAML 解析/校验/实例化、四种绑定模式（含 `FallbackValue` 与 `UpdateSourceTrigger=LostFocus`）与表单校验（`Required` / 正则 / 范围 / 自定义规则）、**浮层子系统（菜单含二/三级子菜单、工具栏溢出、模态）**、**57 个控件**（含六个布局面板、十个外壳控件、P0 补齐的 17 个、P1 的 8 个、图表的 `Chart`/`ChartPlot`，以及 `LoadingSpinner`/`AppBarToggleButton`/`BreadcrumbBar`/`RatingControl`/`SvgImage`/`ContentHost`）、**`Style`/`Setter`、`ResourceDictionary` 与 `Trigger`（可 `BasedOn`，触发器运行期求值并可恢复）**、**`ListBox` 纵向固定行高虚拟化（§7.29）**、**`TreeView` 层级列表（§7.36）**、**图表、实时流与四种降采样（§7.30）**、**Python 驱动的 MVVM 边界（§10d）**、**第二个 WAML + 第三个 VM 的子页组合（§10a.6）**、两种渲染后端、**285 个测试**全绿，并交付 **9 个可独立运行的示例**（`basic` / `list` / `editor` / `binding` / `theming` / `usercontrol` / `charts` / `animation` / `basic_py`，最后一个的 ViewModel 在 Python 里）共用一套宿主。
 
 **`editor` 是集成点**：它同时用到文件对话框、菜单、工具栏、多标签和模态确认，把此前所有能力串在一个页面里。原本规划的独立 `files` 示例**已并入 `editor`**（见 §10b.1），因为「打开/另存为/选文件夹」只是编辑器的一个子集，分成两个示例等于让同一套对话框接线维护两遍。
 
@@ -68,6 +68,8 @@ build.ps1  CMakeLists.txt
 | 高 DPI（DIP 布局 + 像素输入） | ✅ | 已验证 200% |
 | 资源打包（单文件 exe，无外部依赖） | ✅ | probe 门禁 |
 | **多示例 + 共享宿主**（`samples/shared`） | ✅ | 9 个示例（basic / list / editor / binding / theming / usercontrol / charts / animation / basic_py）共用同一 Win32+D2D 宿主 |
+| **第二个 WAML + 第三个 VM 的子页组合** | ✅ | `ContentHost` + `HostOptions::onRootCreated`；`usercontrol` 的 `ServerEditor.waml` 回传数据给主 VM（`interact` 第 7 组） |
+| **表单校验** | ✅ | `FieldRule` 组合 + `FieldState` 输出 UI-ready 错误/红框/`!`；`binding` 第 4 节与 `interact` 第 9 组 |
 | **按页分派的验证工具** | ✅ | `snapshot` 与 `interact` 依据页面选择 ViewModel 与断言 |
 | **文件选择器**（打开 / 保存 / 选文件夹） | ✅ **已接入示例** | `IFileDialogService` + Win32 实现；`editor` 的 File ▸ Open / Save as 真实可弹（§10b.1） |
 | **动画**（隐式过渡 + 等待动画 + 渲染变换） | ✅ | `VisualState` + `AnimationHost`；`LoadingSpinner` 四种等待动画；`Opacity`/`ScaleX`/`ScaleY`/`Rotation`/`TranslateX`/`TranslateY` 只作用于绘制（见 §10b.2） |
@@ -1070,7 +1072,12 @@ samples/
 | FallbackValue | 绑定一个不存在的路径 | 失败兜底与诊断上报 |
 | LostFocus | `UpdateSourceTrigger=LostFocus` | 回写时机差异 |
 
-**验收**：OneTime 列在 VM 变化后**不动**（这是最容易误判的一条）。
+**表单校验（已实现，v0.14.4）**：同页追加第 4 节，规则集中在 VM，不放进 WAML：
+- `validation::FieldRule` + `Required` / `RegexMatch` / `Range` / `LambdaRule` 四种可组合规则；`LambdaRule` 是自定义校验的逃生口。
+- `FieldState` 订阅字段值，触碰后实时产出 `Error`、`BorderColor`、`Marker`；未触碰时只保留错误文本供 `CanSubmit` 使用，不显示红框和 `!`。
+- WAML 只绑定 UI-ready 的 `EmailError` / `EmailBorderColor` / `EmailMarker` 等扁平属性；`SubmitCommand.CanExecute` 同步到 `CanSubmit` 与按钮 `IsEnabled`，`ShowErrorsCommand` 用来一次性 reveal 全部必填错误。
+
+**验收**：OneTime 列在 VM 变化后**不动**（最容易误判的一条）；空表单不能提交，触碰后空必填项显示红框和 `!`，`admin` 被自定义规则拒绝，四个字段合法后提交成功并回显全部值（`waml_interact.exe samples/binding/Binding.waml` 第 9 组）。
 
 ### 10a.4 `samples/list/` — 集合与模板
 
@@ -1100,7 +1107,7 @@ samples/
 
 **验收**：切换后背景/文字/强调色全部变化，且**硬编码的红色保持不变**（证明 token 与字面量是两条路径）。
 
-### 10a.6 `samples/usercontrol/` — 父子组件、两个数据源 ⭐
+### 10a.6 `samples/usercontrol/` — 父子组件、多数据源与第二个 WAML 子页 ⭐
 
 **目的**：这是**框架目前做不到**的一件事，也是它必须补上的能力——让一个子组件拥有**自己的**数据源，而不继承父级。
 
@@ -1141,6 +1148,14 @@ ServerCard（可复用组件，自己的 VM 是自己的 DataContext）
 - 卡片内嵌徽章跟随**卡片**的 `Enabled`（beta 显示 Offline，另两张 Online）；
 - 页面汇总 `OnlineCount` 跟随各卡片，但页面从不写卡片字段；
 - `waml_interact.exe samples/usercontrol/UserControl.waml` 六组断言全绿。
+
+**第二个 WAML + 第三个 VM（已实现，v0.14.4）**：
+
+- 主 WAML 内嵌两个独立 VM：`LeftVm` / `RightVm` 通过 `DataContext` 绑定的两个 Border 分别显示自己的 `Title` / `Note`。
+- `ServerEditor.waml` 是独立文档，绑定第三个 VM `ServerEditorVm`（Name / PortText / SaveCommand / CancelCommand），通过 `Popup.EditorFlyout` 里的命名 `ContentHost` 挂进主树。
+- 框架新增 `ContentHost`（把外部实例化的子树作为普通 child 参与 measure/arrange/paint/hit-test）与 `HostOptions::onRootCreated`（main root 实例化并挂好主 DataContext 后回调）。App.cpp 在回调里加载、编译、实例化子 WAML 并 `SetContent`，`CompiledDocument` 静态保活。
+- Save 不直接操作 UI：子页只调用主 VM 注入的命令，主 VM 把 Name/Port 写入 `SubmittedName` / `SubmittedPort` 并调用 `PopupBase::ClosePopup()` 关闭浮层；主页面随即显示提交结果。Cancel 同样走注入的关闭回调。
+- 验收：`waml_interact.exe samples/usercontrol/UserControl.waml` 第 7 组断言（两个 VM 独立、子 WAML 已挂载、弹框打开、Save 按钮可达、主 VM 收到数据并显示）全绿；两个页面 `--selftest` 的 `BindingErrorCount()` 均为 0。
 
 **为什么没有 `UserControl` 类型 / `ServerCard.waml` 模板文件**
 
@@ -2304,9 +2319,10 @@ if (ownLayer_ && root->Overlay() == nullptr) ownLayer_ = false;
 |---|---|---|
 | Basic.waml | 6 组 | 绑定、命令、TextBox 回写、CheckBox、Visibility 链路 |
 | List.waml | 4 组 | 每行独立数据、增删、标签切换与 `+` |
-| Binding.waml | 6 组 | 四模式初始值、VM 变化只到 OneWay/TwoWay、StringFormat、FallbackValue、输入只从 TwoWay/OneWayToSource 回写、LostFocus 失焦提交 |
+| Binding.waml | **9 组** | 四模式初始值、VM 变化只到 OneWay/TwoWay、StringFormat、FallbackValue、输入只从 TwoWay/OneWayToSource 回写、LostFocus 失焦提交、IME、最小高度、**表单校验（红框/`!`/自定义规则/提交成功）** |
 | Theming.waml | 4 组 | 初始 Light、按钮翻转 bool、再翻回、页面同时含 token 与字面量 |
 | Editor.waml | **12 组** | 标签切换、`+`、打字变脏、**删字变干净**、干净标签直接关、**脏标签询问**、**取消保留标签**、**放弃移除标签**、菜单命令、工具栏溢出、空文档回落、关闭后重开布局 |
+| UserControl.waml | **7 组** | 三层数据源独立性、卡片编辑隔离、开关作用域、模板实例位置不同、**两个内嵌 VM、第二个 WAML 子页挂载、Save 回传并显示** |
 
 ## B. 复现方式
 
