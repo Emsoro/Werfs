@@ -3648,9 +3648,10 @@ TEST("shape: rectangle and ellipse take different primitives") {
 
 TEST("togglebutton: clicking toggles, dragging off cancels") {
     DiagnosticBag bag;
-    Widget* b = MakeWidget("ToggleButton", "Content=\"Bold\"", bag);
+    Widget* b = MakeWidget("ToggleButton", "Content=\"Bold\" BorderThickness=\"2\"", bag);
     CHECK(b != nullptr);
     if (!b) return;
+    CHECK_EQ(b->Get<Thickness>(b->SlotOf("BorderThickness")).l, 2.0f);
     CHECK(!b->Get<bool>(b->SlotOf("IsChecked")));
     b->OnPointerDown(Point{b->Bounds().x + 5, b->Bounds().y + 5});
     b->OnPointerUp(Point{b->Bounds().x + 5, b->Bounds().y + 5});

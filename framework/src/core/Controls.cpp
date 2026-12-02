@@ -5241,8 +5241,10 @@ void ToggleButton::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     }
     const float radius = Get<float>(SlotOf("CornerRadius"));
     ctx.FillRoundRect(box, radius, fill);
+    const Thickness border = Get<Thickness>(SlotOf("BorderThickness"));
+    const float borderWidth = std::max({border.l, border.t, border.r, border.b});
     ctx.StrokeRect(box, palette.colors[static_cast<int>(checked ? Token::Accent : Token::CardBorder)],
-                   focused_ ? 1.5f : 1.0f, radius);
+                   focused_ ? std::max(1.5f, borderWidth) : borderWidth, radius);
 
     Color fg = palette.colors[static_cast<int>(Token::TextPrimary)];
     if (!enabled) fg = palette.colors[static_cast<int>(Token::TextDisabled)];

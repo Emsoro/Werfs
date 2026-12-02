@@ -781,6 +781,8 @@ void TypeRegistry::RegisterBuiltins() {
         t->Prop("Background", VType::Color, Value::MakeColor(Color{0, 0, 0, 0, Token::None}),
                 AffectsRender, BindingMode::OneWay, true, true);
         t->Prop("CornerRadius", VType::Number, Value::Number(4), AffectsRender);
+        t->Prop("BorderThickness", VType::Thickness, Value::MakeThickness(Thickness{1, 1, 1, 1}),
+                AffectsRender);
         t->Prop("Padding", VType::Thickness, Value::MakeThickness(Thickness{6, 4, 6, 4}), AffectsMeasure);
         add(t);
     }
