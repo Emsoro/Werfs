@@ -111,6 +111,9 @@ struct HostOptions {
     // it to a named ContentHost; the host remains the only owner of the root.
     std::function<void(wui::Widget*)> onRootCreated;
 
+    // Called when the user tries to close the window. Return false to cancel
+    // (for example after an "unsaved changes" prompt).
+    std::function<bool()> onClosing;
     std::function<void(const std::vector<std::wstring>&)> onFilesDropped;
     // A PDF dropped onto the exe icon arrives as a bare command-line argument,
     // which by convention is a WAML path. Give the host a chance to consume it

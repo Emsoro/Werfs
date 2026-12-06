@@ -1734,6 +1734,11 @@ bool ParseColorLiteral(std::string_view text, Color& out, std::string* suggestio
                     static_cast<float>(b) / 255.0f, static_cast<float>(a) / 255.0f, Token::None};
         return true;
     }
+    // 支持全透明字面量：等价于 #00000000。
+    if (text == "Transparent" || text == "transparent") {
+        out = Color{0.0f, 0.0f, 0.0f, 0.0f, Token::None};
+        return true;
+    }
     for (const auto& t : kTokens) {
         if (t.name == text) {
             out = Color{};

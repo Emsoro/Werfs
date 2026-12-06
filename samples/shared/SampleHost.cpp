@@ -56,6 +56,10 @@ struct AppState {
     // into freed memory -- an easy, repeatable crash while scrolling the list.
     std::weak_ptr<Widget> hovered;
     std::weak_ptr<Widget> pressed;
+    // Middle-button drags (canvas panning) get their own capture target: the
+    // widget that saw the middle press keeps the moves until the button is
+    // released, including moves outside its own bounds.
+    std::weak_ptr<Widget> middlePressed;
     std::weak_ptr<Widget> focused;
     HWND hwnd = nullptr;
     ThemeKind theme = ThemeKind::Light;
@@ -285,7 +289,8 @@ void EnsureTarget(HWND hwnd) {
                                   D2D1::HwndRenderTargetProperties(hwnd, size),
                                   g.target.GetAddressOf());
     if (g.target) {
-        g.target->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        // 线段与曲线按几何抗锯齿绘制；图标和矢量边框更平滑。
+        g.target->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         g.brushes.clear();
     }
 }
@@ -595,6 +600,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (pressed && pressed.get() != hit) {
             pressed->OnPointerMove(pressed->ToLocal(LocalPoint(pressed.get(), x, y)));
         }
+        if (WidgetPtr middle = Lock(g.middlePressed)) {
+            middle->OnPointerMove(middle->ToLocal(LocalPoint(middle.get(), x, y)));
+        }
         UpdateHover(hwnd, hit, x, y);
         return 0;
     }
@@ -634,6 +642,30 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    case WM_MBUTTONDOWN: {
+        const int x = GET_X_LPARAM(lp);
+        const int y = GET_Y_LPARAM(lp);
+        Widget* target = Hit(g.root.get(), x, y);
+        if (target) {
+            g.middlePressed = Track(target);
+            SetCapture(hwnd);
+        }
+        return 0;
+    }
+
+    case WM_MBUTTONUP: {
+        const int x = GET_X_LPARAM(lp);
+        const int y = GET_Y_LPARAM(lp);
+        if (WidgetPtr middle = Lock(g.middlePressed)) {
+            // Deliver the final movement so the pan lands exactly at the cursor.
+            middle->OnPointerMove(middle->ToLocal(LocalPoint(middle.get(), x, y)));
+            g.middlePressed.reset();
+        }
+        ReleaseCapture();
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
     }
 
     case WM_LBUTTONDOWN: {
@@ -807,6 +839,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             UpdateImePosition();
         return 0;
     }
+
+    case WM_CLOSE:
+        if (g_options.onClosing && !g_options.onClosing()) return 0;
+        DestroyWindow(hwnd);
+        return 0;
 
     case WM_DESTROY:
         KillTimer(hwnd, 1);
