@@ -104,15 +104,19 @@ Widget* FirstFocusable(Widget* w) {
 }
 
 Point PlaceNear(Point anchor, Size want, Size available) {
-    float x = anchor.x;
-    float y = anchor.y;
-    if (x + want.w > available.w) x = std::max(0.0f, available.w - want.w);
-    if (y + want.h > available.h) {
-        // Prefer opening upward from the anchor when there is more room above.
-        const float above = anchor.y - want.h;
-        y = above >= 0 ? above : std::max(0.0f, available.h - want.h);
-    }
-    return Point{std::max(0.0f, x), std::max(0.0f, y)};
+    // Pick the side with more room, not merely the side that happens to fit.
+    // A menu anchored to the bottom status bar therefore opens upward instead of
+    // extending past the window edge and being clipped.
+    const float rightRoom = available.w - anchor.x;
+    const float leftRoom = anchor.x;
+    float x = (want.w > rightRoom || leftRoom > rightRoom) ? anchor.x - want.w : anchor.x;
+    x = std::clamp(x, 0.0f, std::max(0.0f, available.w - want.w));
+
+    const float belowRoom = available.h - anchor.y;
+    const float aboveRoom = anchor.y;
+    float y = (want.h > belowRoom || aboveRoom > belowRoom) ? anchor.y - want.h : anchor.y;
+    y = std::clamp(y, 0.0f, std::max(0.0f, available.h - want.h));
+    return Point{x, y};
 }
 
 } // namespace
@@ -338,11 +342,17 @@ private:
         const auto& children = MenuAt(depth);
         const Size want{MenuWidth(children), MenuHeight(children)};
         Point origin{anchor.x + anchor.w - 4.0f, anchor.y - kPadY};
-        // Flip left when the child would run past the window, then lift it if it
-        // would run past the bottom. Same rule at every depth.
+        // Same smart flip as the root menu: when a row has more room above it
+        // than below, open its child upward before it can be clipped.
         if (origin.x + want.w > available_.w) origin.x = std::max(0.0f, anchor.x - want.w + 4.0f);
-        if (origin.y + want.h > available_.h) origin.y = std::max(0.0f, available_.h - want.h);
-        return Rect{std::max(0.0f, origin.x), std::max(0.0f, origin.y), want.w, want.h};
+        const float belowRoom = available_.h - origin.y;
+        const float aboveRoom = origin.y;
+        if (want.h > belowRoom || aboveRoom > belowRoom) {
+            origin.y = std::max(0.0f, anchor.y - want.h - kPadY);
+        }
+        return Rect{std::max(0.0f, origin.x),
+                    std::clamp(origin.y, 0.0f, std::max(0.0f, available_.h - want.h)),
+                    want.w, want.h};
     }
 
     Rect RowBounds(const std::vector<PopupMenuItem>& items, const Rect& box, size_t index) const {
