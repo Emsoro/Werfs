@@ -4672,6 +4672,503 @@ bool TabView::OnKeyDown(int vk) {
     return Widget::OnKeyDown(vk);
 }
 
+// ---------------------------------------------------------------------------
+// StatusBar
+// ---------------------------------------------------------------------------
+namespace {
+// HorizontalAlignment / VerticalAlignment enum values, as registered by
+// AddLayoutProps: 0 Stretch, 1 Left/Top, 2 Center, 3 Right/Bottom.
+constexpr int kAlignRight = 3;
+constexpr int kAlignCenter = 2;
+constexpr int kAlignBottom = 3;
+constexpr float kStatusMinHeight = 18.0f;
+constexpr float kStatusSeparatorInset = 4.0f;
+
+int AlignOf(const Widget& widget, const char* property) {
+    const int slot = widget.SlotOf(property);
+    return slot >= 0 ? widget.Get<int>(slot) : 0;
+}
+} // namespace
+
+Size StatusBar::Measure(const Size& available) {
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const Thickness pad = Get<Thickness>(SlotOf("Padding"));
+    const float spacing = Get<float>(SlotOf("Spacing"));
+    const float innerW = std::max(0.0f, available.w - margin.H() - pad.H());
+    const float innerH = std::max(0.0f, available.h - margin.V() - pad.V());
+    float contentW = 0.0f;
+    float contentH = 0.0f;
+    bool first = true;
+    for (auto& c : LayoutChildren()) {
+        const Size s = c->MeasureCached(Size{innerW, innerH});
+        if (!first) contentW += spacing;
+        first = false;
+        contentW += s.w;
+        contentH = std::max(contentH, s.h);
+    }
+    // An empty strip still needs to look like a strip: a window with no status text
+    // yet must not collapse its bottom edge to nothing.
+    if (contentH <= 0.0f) contentH = kStatusMinHeight;
+    desired_ = Size{contentW + pad.H() + margin.H(), contentH + pad.V() + margin.V()};
+    ApplySizeConstraints();
+    return desired_;
+}
+
+void StatusBar::Arrange(const Rect& finalRect) {
+    bounds_ = finalRect;
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const Thickness pad = Get<Thickness>(SlotOf("Padding"));
+    const float spacing = Get<float>(SlotOf("Spacing"));
+    const Rect content{finalRect.x + margin.l + pad.l, finalRect.y + margin.t + pad.t,
+                       std::max(0.0f, finalRect.w - margin.H() - pad.H()),
+                       std::max(0.0f, finalRect.h - margin.V() - pad.V())};
+    const auto kids = LayoutChildren();
+    segments_.assign(kids.size(), Rect{});
+
+    std::vector<size_t> left;
+    std::vector<size_t> right;
+    left.reserve(kids.size());
+    for (size_t i = 0; i < kids.size(); ++i) {
+        if (AlignOf(*kids[i], "HorizontalAlignment") == kAlignRight) right.push_back(i);
+        else left.push_back(i);
+    }
+
+    const auto place = [&](size_t index, float x, float w) {
+        Widget* child = kids[index].get();
+        const int vAlign = AlignOf(*child, "VerticalAlignment");
+        const float wantH = child->DesiredSize().h;
+        const float h = vAlign == 0 ? content.h : std::min(wantH, content.h);
+        float y = content.y;
+        if (vAlign == kAlignCenter) y += (content.h - h) * 0.5f;
+        else if (vAlign == kAlignBottom) y += content.h - h;
+        segments_[index] = Rect{x, y, std::max(0.0f, w), h};
+        child->ArrangeCached(segments_[index]);
+    };
+
+    // The right group is packed from the right edge FIRST, so a narrow window
+    // squeezes the words on the left rather than the counters on the right: the eye
+    // reads a status line left to right, and losing the tail is what feels broken.
+    float rightEdge = content.x + content.w;
+    for (size_t k = right.size(); k-- > 0;) {
+        if (k + 1 < right.size()) rightEdge -= spacing;
+        const float want = kids[right[k]]->DesiredSize().w;
+        const float w = std::min(want, std::max(0.0f, rightEdge - content.x));
+        rightEdge -= w;
+        place(right[k], rightEdge, w);
+    }
+
+    // Whatever the right group left over is the left group's budget. A segment wider
+    // than its share keeps its left edge and is clipped on the right, which is what
+    // makes a TextBlock with TextTrimming ellipsise instead of overflowing.
+    float leftEnd = content.x + content.w;
+    if (!right.empty()) leftEnd = rightEdge - (left.empty() ? 0.0f : spacing);
+    float x = content.x;
+    for (size_t k = 0; k < left.size(); ++k) {
+        if (k > 0) x += spacing;
+        const float want = kids[left[k]]->DesiredSize().w;
+        const float w = std::min(want, std::max(0.0f, leftEnd - x));
+        place(left[k], x, w);
+        x += w;
+    }
+}
+
+Rect StatusBar::SegmentBounds(size_t index) const {
+    return index < segments_.size() ? segments_[index] : Rect{};
+}
+
+void StatusBar::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
+    ++PaintCount;
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const Rect box{bounds_.x + margin.l, bounds_.y + margin.t,
+                   std::max(0.0f, bounds_.w - margin.H()),
+                   std::max(0.0f, bounds_.h - margin.V())};
+    if (box.w <= 0.0f || box.h <= 0.0f) return;
+
+    const Color bg = ResolveColor(Get<Color>(SlotOf("Background")), palette);
+    if (bg.a > 0.0f) ctx.FillRect(box, bg);
+
+    const Color border = ResolveColor(Get<Color>(SlotOf("BorderBrush")), palette);
+    const Thickness thickness = Get<Thickness>(SlotOf("BorderThickness"));
+    if (border.a > 0.0f) {
+        // Per-edge fills, the same rule Border uses: a status strip separates itself
+        // from the page with one hairline ("0,1,0,0"), and PaintCtx has no per-edge
+        // stroke primitive.
+        if (thickness.t > 0) ctx.FillRect(Rect{box.x, box.y, box.w, thickness.t}, border);
+        if (thickness.b > 0)
+            ctx.FillRect(Rect{box.x, box.y + box.h - thickness.b, box.w, thickness.b}, border);
+        if (thickness.l > 0) ctx.FillRect(Rect{box.x, box.y, thickness.l, box.h}, border);
+        if (thickness.r > 0)
+            ctx.FillRect(Rect{box.x + box.w - thickness.r, box.y, thickness.r, box.h}, border);
+    }
+
+    if (!Get<bool>(SlotOf("ShowSeparators"))) return;
+    const Color separator = ResolveColor(Get<Color>(SlotOf("SeparatorBrush")), palette);
+    if (separator.a <= 0.0f || box.h < kStatusSeparatorInset * 3.0f) return;
+    for (size_t i = 1; i < segments_.size(); ++i) {
+        const Rect& prev = segments_[i - 1];
+        const Rect& cur = segments_[i];
+        // A zero-width segment (the strip ran out of room) leaves no gap to fill, and
+        // a segment declared after a right-aligned one can sit to its LEFT -- neither
+        // is a divider.
+        if (prev.w <= 0.0f || cur.w <= 0.0f) continue;
+        const float gap = cur.x - prev.Right();
+        if (gap <= 0.0f) continue;
+        const float x = prev.Right() + gap * 0.5f;
+        ctx.DrawLine(Point{x, box.y + kStatusSeparatorInset},
+                     Point{x, box.y + box.h - kStatusSeparatorInset}, separator, 1.0f);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FindReplaceBar
+// ---------------------------------------------------------------------------
+namespace {
+// A TextBox that lets unhandled keys bubble to the bar that composed it.
+//
+// The host delivers WM_KEYDOWN to the focused widget only, then to the accelerator
+// table, so a composed strip would never see Escape unless the field it created
+// passes it on. Escape belongs to the strip, not to the field: a find bar that
+// needs a click on its x to go away is the behaviour users complain about.
+class FindFieldBox final : public TextBox {
+public:
+    bool OnKeyDown(int vk) override {
+        if (TextBox::OnKeyDown(vk)) return true;
+        Widget* bar = Parent();
+        return bar != nullptr && bar->OnKeyDown(vk);
+    }
+};
+
+// Writes one property of a composed child. A missing slot is ignored rather than
+// asserted, so the bar survives a child type that loses a property.
+void StyleChild(Widget& child, const char* property, const Value& value) {
+    const int slot = child.SlotOf(property);
+    if (slot >= 0) child.SetSlotValue(slot, value);
+}
+
+Value SolidThemeColor(Token token) { return Value::MakeColor(Color{0, 0, 0, 1, token}); }
+Value BackdropColor(Token token) { return Value::MakeColor(Color{0, 0, 0, 0, token}); }
+
+bool IsStretch(const Widget& widget) {
+    const int slot = widget.SlotOf("HorizontalAlignment");
+    return slot < 0 || widget.Get<int>(slot) == 0;
+}
+} // namespace
+
+FindReplaceBar::FindReplaceBar() {
+    BindType(TypeRegistry::Instance().Find("wui/FindReplaceBar"));
+    slotQuery_ = SlotOf("Query");
+    slotReplacement_ = SlotOf("Replacement");
+    slotMatchCase_ = SlotOf("MatchCase");
+    slotWholeWord_ = SlotOf("WholeWord");
+    slotUseRegex_ = SlotOf("UseRegex");
+    slotShowReplace_ = SlotOf("ShowReplace");
+    slotReadOnly_ = SlotOf("IsReadOnly");
+    slotStatusText_ = SlotOf("StatusText");
+    slotStatusBrush_ = SlotOf("StatusForeground");
+    slotReplaceText_ = SlotOf("ReplaceText");
+    slotReplaceAllText_ = SlotOf("ReplaceAllText");
+    slotFindPrev_ = SlotOf("FindPreviousCommand");
+    slotFindNext_ = SlotOf("FindNextCommand");
+    slotReplace_ = SlotOf("ReplaceCommand");
+    slotReplaceAll_ = SlotOf("ReplaceAllCommand");
+    slotClose_ = SlotOf("CloseCommand");
+    BuildChildren();
+    ApplyShowReplace();
+    ApplyReadOnly();
+}
+
+void FindReplaceBar::BuildChildren() {
+    // The query field is the real TextBox: IME, selection, clipboard, caret and
+    // EnterCommand come for free, and there is no second text-editing
+    // implementation to keep in step.
+    auto field = std::make_shared<FindFieldBox>();
+    BindWidgetType(*field, "wui/TextBox");
+    AddChild(field);
+    queryBox_ = field.get();
+    StyleChild(*queryBox_, "FontSize", Value::Number(12));
+    StyleChild(*queryBox_, "Height", Value::Number(26));
+    StyleChild(*queryBox_, "MinWidth", Value::Number(120));
+    StyleChild(*queryBox_, "Padding", Value::MakeThickness(Thickness{8, 4, 8, 4}));
+    StyleChild(*queryBox_, "VerticalAlignment", Value::Enum(kAlignCenter));
+
+    // Fixed-size affordances: 28 wide is one glyph plus its padding, and the same
+    // size for every one of them keeps the row on one rhythm.
+    const auto makeToggle = [this](const wchar_t* label) -> Widget* {
+        WidgetPtr button = CreateWidget("wui/ToggleButton");
+        if (!button) return nullptr;
+        AddChild(button);
+        StyleChild(*button, "Content", Value::Text(label));
+        StyleChild(*button, "Width", Value::Number(28));
+        StyleChild(*button, "Height", Value::Number(24));
+        StyleChild(*button, "FontSize", Value::Number(11));
+        StyleChild(*button, "Padding", Value::MakeThickness(Thickness{0, 0, 0, 0}));
+        StyleChild(*button, "CornerRadius", Value::Number(4));
+        StyleChild(*button, "Background", BackdropColor(Token::ControlFill));
+        StyleChild(*button, "Foreground", SolidThemeColor(Token::TextPrimary));
+        StyleChild(*button, "BorderThickness", Value::MakeThickness(Thickness{0, 0, 0, 0}));
+        StyleChild(*button, "HorizontalAlignment", Value::Enum(1));
+        StyleChild(*button, "VerticalAlignment", Value::Enum(kAlignCenter));
+        return button.get();
+    };
+    const auto makeButton = [this](const wchar_t* label, float width) -> Widget* {
+        WidgetPtr button = CreateWidget("wui/Button");
+        if (!button) return nullptr;
+        AddChild(button);
+        StyleChild(*button, "Content", Value::Text(label));
+        if (width > 0.0f) StyleChild(*button, "Width", Value::Number(width));
+        StyleChild(*button, "Height", Value::Number(24));
+        StyleChild(*button, "FontSize", Value::Number(11));
+        StyleChild(*button, "Padding", Value::MakeThickness(Thickness{8, 0, 8, 0}));
+        StyleChild(*button, "CornerRadius", Value::Number(4));
+        StyleChild(*button, "Background", BackdropColor(Token::ControlFill));
+        StyleChild(*button, "Foreground", SolidThemeColor(Token::TextPrimary));
+        StyleChild(*button, "BorderThickness", Value::MakeThickness(Thickness{0, 0, 0, 0}));
+        StyleChild(*button, "HorizontalAlignment", Value::Enum(1));
+        StyleChild(*button, "VerticalAlignment", Value::Enum(kAlignCenter));
+        return button.get();
+    };
+
+    // Declaration order IS the visual order: the strip arranges its children left to
+    // right and only stretches the ones that asked to stretch (the two fields).
+    caseToggle_ = makeToggle(L"Aa");
+    wordToggle_ = makeToggle(L"W");
+    regexToggle_ = makeToggle(L".*");
+    prevButton_ = makeButton(L"\u2039", 26);
+    nextButton_ = makeButton(L"\u203A", 26);
+
+    WidgetPtr label = CreateWidget("wui/TextBlock");
+    if (label) {
+        AddChild(label);
+        statusLabel_ = label.get();
+        StyleChild(*statusLabel_, "FontSize", Value::Number(11));
+        StyleChild(*statusLabel_, "Foreground", SolidThemeColor(Token::TextSecondary));
+        StyleChild(*statusLabel_, "TextTrimming", Value::Enum(1));
+        StyleChild(*statusLabel_, "HorizontalAlignment", Value::Enum(1));
+        StyleChild(*statusLabel_, "VerticalAlignment", Value::Enum(kAlignCenter));
+        // Collapsed while empty: a status that has nothing to say must not reserve a
+        // slot in the row and push the buttons around.
+        StyleChild(*statusLabel_, "Visibility", Value::Enum(1));
+    }
+
+    WidgetPtr replacement = std::make_shared<FindFieldBox>();
+    BindWidgetType(*replacement, "wui/TextBox");
+    AddChild(replacement);
+    replacementBox_ = static_cast<TextBox*>(replacement.get());
+    StyleChild(*replacementBox_, "FontSize", Value::Number(12));
+    StyleChild(*replacementBox_, "Height", Value::Number(26));
+    StyleChild(*replacementBox_, "MinWidth", Value::Number(100));
+    StyleChild(*replacementBox_, "Padding", Value::MakeThickness(Thickness{8, 4, 8, 4}));
+    StyleChild(*replacementBox_, "VerticalAlignment", Value::Enum(kAlignCenter));
+
+    replaceButton_ = makeButton(
+        slotReplaceText_ >= 0 ? Get<std::wstring>(slotReplaceText_).c_str() : L"Replace", 0.0f);
+    replaceAllButton_ = makeButton(
+        slotReplaceAllText_ >= 0 ? Get<std::wstring>(slotReplaceAllText_).c_str() : L"All", 0.0f);
+    closeButton_ = makeButton(L"\u2715", 26);
+
+    // Mirror the inputs back out. Without these the bar would publish a Query nobody
+    // typed into and a MatchCase nobody switched.
+    queryRelay_.fn = [this](int, const Value& value) {
+        if (syncing_ || value.type != VType::Text) return;
+        if (slotQuery_ < 0 || value.text == Get<std::wstring>(slotQuery_)) return;
+        SetSlotValue(slotQuery_, value);
+    };
+    replacementRelay_.fn = [this](int, const Value& value) {
+        if (syncing_ || value.type != VType::Text) return;
+        if (slotReplacement_ < 0 || value.text == Get<std::wstring>(slotReplacement_)) return;
+        SetSlotValue(slotReplacement_, value);
+    };
+    caseRelay_.fn = [this](int, const Value& value) {
+        if (syncing_ || value.type != VType::Bool) return;
+        if (slotMatchCase_ < 0 || value.flag == Get<bool>(slotMatchCase_)) return;
+        SetSlotValue(slotMatchCase_, value);
+    };
+    wordRelay_.fn = [this](int, const Value& value) {
+        if (syncing_ || value.type != VType::Bool) return;
+        if (slotWholeWord_ < 0 || value.flag == Get<bool>(slotWholeWord_)) return;
+        SetSlotValue(slotWholeWord_, value);
+    };
+    regexRelay_.fn = [this](int, const Value& value) {
+        if (syncing_ || value.type != VType::Bool) return;
+        if (slotUseRegex_ < 0 || value.flag == Get<bool>(slotUseRegex_)) return;
+        SetSlotValue(slotUseRegex_, value);
+    };
+    if (queryBox_) queryBox_->AddSlotObserver(queryBox_->SlotOf("Text"), &queryRelay_);
+    if (replacementBox_)
+        replacementBox_->AddSlotObserver(replacementBox_->SlotOf("Text"), &replacementRelay_);
+    if (caseToggle_) caseToggle_->AddSlotObserver(caseToggle_->SlotOf("IsChecked"), &caseRelay_);
+    if (wordToggle_) wordToggle_->AddSlotObserver(wordToggle_->SlotOf("IsChecked"), &wordRelay_);
+    if (regexToggle_) regexToggle_->AddSlotObserver(regexToggle_->SlotOf("IsChecked"), &regexRelay_);
+}
+
+void FindReplaceBar::PushToChild(Widget* child, const char* property, const Value& value) {
+    if (child == nullptr) return;
+    StyleChild(*child, property, value);
+}
+
+void FindReplaceBar::ApplyShowReplace() {
+    const bool show = slotShowReplace_ >= 0 && Get<bool>(slotShowReplace_);
+    const Value visibility = Value::Enum(show ? 0 : 1);
+    PushToChild(replacementBox_, "Visibility", visibility);
+    PushToChild(replaceButton_, "Visibility", visibility);
+    PushToChild(replaceAllButton_, "Visibility", visibility);
+    Invalidate(AffectsMeasure | AffectsRender);
+}
+
+void FindReplaceBar::ApplyReadOnly() {
+    const bool readOnly = slotReadOnly_ >= 0 && Get<bool>(slotReadOnly_);
+    const Value enabled = Value::Bool(!readOnly);
+    // The query stays usable: searching a read-only document is fine, replacing it
+    // is not, and greying the field would say otherwise.
+    PushToChild(replacementBox_, "IsEnabled", enabled);
+    PushToChild(replaceButton_, "IsEnabled", enabled);
+    PushToChild(replaceAllButton_, "IsEnabled", enabled);
+    Invalidate(AffectsRender);
+}
+
+void FindReplaceBar::OnSlotChanged(int slot, const Value& value) {
+    Widget::OnSlotChanged(slot, value);
+    if (syncing_) return;
+    // A child notification must not bounce back in while we are pushing into it.
+    syncing_ = true;
+    if (slot == slotQuery_) {
+        if (value.type == VType::Text) PushToChild(queryBox_, "Text", value);
+    } else if (slot == slotReplacement_) {
+        if (value.type == VType::Text) PushToChild(replacementBox_, "Text", value);
+    } else if (slot == slotMatchCase_) {
+        PushToChild(caseToggle_, "IsChecked", value);
+    } else if (slot == slotWholeWord_) {
+        PushToChild(wordToggle_, "IsChecked", value);
+    } else if (slot == slotUseRegex_) {
+        PushToChild(regexToggle_, "IsChecked", value);
+    } else if (slot == slotShowReplace_) {
+        ApplyShowReplace();
+    } else if (slot == slotReadOnly_) {
+        ApplyReadOnly();
+    } else if (slot == slotStatusText_) {
+        const bool empty = value.type != VType::Text || value.text.empty();
+        PushToChild(statusLabel_, "Text", value);
+        PushToChild(statusLabel_, "Visibility", Value::Enum(empty ? 1 : 0));
+    } else if (slot == slotStatusBrush_) {
+        PushToChild(statusLabel_, "Foreground", value);
+    } else if (slot == slotReplaceText_) {
+        // The two labels are properties, not literals: a Chinese page wants 替换,
+        // and a control that hard-codes its own language cannot be used there.
+        PushToChild(replaceButton_, "Content", value);
+    } else if (slot == slotReplaceAllText_) {
+        PushToChild(replaceAllButton_, "Content", value);
+    } else if (slot == slotFindNext_) {
+        PushToChild(nextButton_, "Command", value);
+        // Enter in the query field runs the same command and KEEPS focus, which is
+        // what makes a search box cycle hits instead of leaving the field.
+        PushToChild(queryBox_, "EnterCommand", value);
+    } else if (slot == slotFindPrev_) {
+        PushToChild(prevButton_, "Command", value);
+    } else if (slot == slotReplace_) {
+        PushToChild(replaceButton_, "Command", value);
+        PushToChild(replacementBox_, "EnterCommand", value);
+    } else if (slot == slotReplaceAll_) {
+        PushToChild(replaceAllButton_, "Command", value);
+    } else if (slot == slotClose_) {
+        PushToChild(closeButton_, "Command", value);
+    }
+    syncing_ = false;
+}
+
+bool FindReplaceBar::OnKeyDown(int vk) {
+    if (vk != KeyEscape) return false;
+    InvokeCommand(slotClose_);
+    return true;
+}
+
+bool FindReplaceBar::InvokeCommand(int slot) {
+    if (slot < 0) return false;
+    RefPtr ref = Get<RefPtr>(slot);
+    auto* command = dynamic_cast<ICommand*>(ref.get());
+    if (command == nullptr || !command->CanExecute()) return false;
+    command->Execute();
+    return true;
+}
+
+Size FindReplaceBar::Measure(const Size& available) {
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const Thickness pad = Get<Thickness>(SlotOf("Padding"));
+    const float spacing = Get<float>(SlotOf("Spacing"));
+    const float innerW = std::max(0.0f, available.w - margin.H() - pad.H());
+    const float innerH = std::max(0.0f, available.h - margin.V() - pad.V());
+    float fixedW = 0.0f;
+    float flexibleMin = 0.0f;
+    float maxH = 0.0f;
+    int count = 0;
+    for (auto& c : LayoutChildren()) {
+        const Size s = c->MeasureCached(Size{innerW, innerH});
+        if (count > 0) fixedW += spacing;
+        ++count;
+        if (IsStretch(*c)) flexibleMin += s.w;
+        else fixedW += s.w;
+        maxH = std::max(maxH, s.h);
+    }
+    if (maxH <= 0.0f) maxH = 26.0f;
+    desired_ = Size{fixedW + flexibleMin + pad.H() + margin.H(), maxH + pad.V() + margin.V()};
+    ApplySizeConstraints();
+    return desired_;
+}
+
+void FindReplaceBar::Arrange(const Rect& finalRect) {
+    bounds_ = finalRect;
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const Thickness pad = Get<Thickness>(SlotOf("Padding"));
+    const float spacing = Get<float>(SlotOf("Spacing"));
+    const Rect content{finalRect.x + margin.l + pad.l, finalRect.y + margin.t + pad.t,
+                       std::max(0.0f, finalRect.w - margin.H() - pad.H()),
+                       std::max(0.0f, finalRect.h - margin.V() - pad.V())};
+    const auto kids = LayoutChildren();
+
+    float fixedW = 0.0f;
+    int stretches = 0;
+    for (auto& c : kids) {
+        if (IsStretch(*c)) ++stretches;
+        else fixedW += c->DesiredSize().w;
+    }
+    // The two fields share whatever the buttons leave. Sharing equally (rather than
+    // "the first one grows") keeps the find box from swallowing the replace box when
+    // the window is wide, and both shrink together when it is narrow.
+    const float gaps = kids.empty() ? 0.0f : spacing * static_cast<float>(kids.size() - 1);
+    const float share = stretches > 0
+                            ? std::max(0.0f, (content.w - fixedW - gaps) / static_cast<float>(stretches))
+                            : 0.0f;
+    float x = content.x;
+    for (size_t i = 0; i < kids.size(); ++i) {
+        Widget* child = kids[i].get();
+        float w = IsStretch(*child) ? share : child->DesiredSize().w;
+        w = std::min(w, std::max(0.0f, content.Right() - x));
+        const float h = std::min(child->DesiredSize().h, content.h);
+        const float y = content.y + (content.h - h) * 0.5f;
+        child->ArrangeCached(Rect{x, y, w, h});
+        x += w + spacing;
+    }
+}
+
+void FindReplaceBar::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
+    ++PaintCount;
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const Rect box{bounds_.x + margin.l, bounds_.y + margin.t,
+                   std::max(0.0f, bounds_.w - margin.H()),
+                   std::max(0.0f, bounds_.h - margin.V())};
+    if (box.w <= 0.0f || box.h <= 0.0f) return;
+    const Color bg = ResolveColor(Get<Color>(SlotOf("Background")), palette);
+    if (bg.a > 0.0f) ctx.FillRect(box, bg);
+    const Color border = ResolveColor(Get<Color>(SlotOf("BorderBrush")), palette);
+    const Thickness thickness = Get<Thickness>(SlotOf("BorderThickness"));
+    if (border.a <= 0.0f) return;
+    if (thickness.t > 0) ctx.FillRect(Rect{box.x, box.y, box.w, thickness.t}, border);
+    if (thickness.b > 0)
+        ctx.FillRect(Rect{box.x, box.y + box.h - thickness.b, box.w, thickness.b}, border);
+    if (thickness.l > 0) ctx.FillRect(Rect{box.x, box.y, thickness.l, box.h}, border);
+    if (thickness.r > 0)
+        ctx.FillRect(Rect{box.x + box.w - thickness.r, box.y, thickness.r, box.h}, border);
+}
+
 // ===========================================================================
 // Application shell: MenuBar, CommandBar, ContentDialog
 //

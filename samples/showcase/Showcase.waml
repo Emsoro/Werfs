@@ -13,8 +13,8 @@
                       contents are three real subtrees.
     3  Rich text      RichText + Run: one paragraph, many spans, one wrap pass.
     4  Variable rows  VariableList: virtualisation for rows of different heights.
-    5  Dialogs        a ContentDialog opened by a bound bool, and a status line
-                      that reports what every control last published.
+    5  Dialogs        a ContentDialog opened by a bound bool, plus the StatusBar
+                      strip and the FindReplaceBar composed from ordinary controls
 
   Bound to sample::ShowcaseVm in ShowcaseVm.h.
 
@@ -222,27 +222,54 @@
                          FontSize="11" Foreground="TextSecondary" TextWrapping="Wrap"/>
             </StackPanel>
           </Border>
+
+          <Border Background="CardBackground" BorderBrush="CardBorder" BorderThickness="1"
+                  CornerRadius="8" Padding="12">
+            <StackPanel Orientation="Vertical" Spacing="8">
+              <TextBlock Text="FindReplaceBar — composed, not a fork of TextBox"
+                         FontSize="15" FontWeight="SemiBold" Foreground="TextPrimary"/>
+              <TextBlock Text="Two TextBoxes, three toggles and five buttons, built in code. Typing reaches Query, Enter runs FindNextCommand, Escape and the x both run CloseCommand — and the strip never hides itself, so the page owns whether it is open. Swap the two label properties and the same control reads Chinese."
+                         FontSize="12" Foreground="TextSecondary" TextWrapping="Wrap"/>
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <Button Content="Show the find strip" Command="{Binding OpenFindCommand}"/>
+                <TextBlock Text="{Binding FindStatus}" FontSize="11"
+                           Foreground="TextSecondary" VerticalAlignment="Center"
+                           TextWrapping="Wrap"/>
+              </StackPanel>
+              <FindReplaceBar Query="{Binding FindQuery, Mode=TwoWay}"
+                              MatchCase="{Binding FindMatchCase, Mode=TwoWay}"
+                              StatusText="{Binding FindStatus}"
+                              FindNextCommand="{Binding FindNextCommand}"
+                              FindPreviousCommand="{Binding FindPreviousCommand}"
+                              ReplaceCommand="{Binding FindReplaceCommand}"
+                              ReplaceAllCommand="{Binding FindReplaceAllCommand}"
+                              CloseCommand="{Binding CloseFindCommand}"
+                              Visibility="{Binding FindOpen, Converter=BoolToVisibility}"/>
+            </StackPanel>
+          </Border>
         </StackPanel>
       </TabView>
     </Grid>
 
     <!-- ================= 3. Status line ================= -->
-    <Border Grid.Row="2" Background="CardBackground" BorderThickness="0,1,0,0"
-            BorderBrush="CardBorder" Padding="14,0,14,0">
-      <Grid ColumnDefinitions="*,Auto">
-        <TextBlock Grid.Column="0" Text="{Binding StatusText}" Style="{StaticResource Caption}"
-                   Padding="0,5,0,0" VerticalAlignment="Center"/>
-        <!-- One click cycles the strip's skin (Card -> Segmented -> Obsidian). The
-             skin is a TabView property, so this is an ordinary bound command: the
-             page never touches the control. -->
-        <Button Grid.Column="1" Content="{Binding TabStyleLabel}"
-                Command="{Binding CycleTabStyleCommand}"
-                FontSize="11" Height="20" Padding="8,0" CornerRadius="5"
-                Margin="0,2,0,2" VerticalAlignment="Center"
-                Background="ControlFill" BorderBrush="CardBorder" BorderThickness="1"
-                Foreground="TextSecondary"/>
-      </Grid>
-    </Border>
+    <!-- A StatusBar, not a Border + Grid: the strip packs its right-aligned children
+         against the right edge itself, and narrows the left text instead of wrapping
+         it. TextTrimming is the whole reason that works -- the segment keeps its left
+         edge and loses its tail, which is how a one-line status reads. -->
+    <StatusBar Grid.Row="2" Background="CardBackground" BorderThickness="0,1,0,0"
+               BorderBrush="CardBorder" Padding="14,0,14,0" Spacing="12">
+      <TextBlock Text="{Binding StatusText}" FontSize="11" Foreground="TextSecondary"
+                 TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                 Margin="0,0,12,0"/>
+      <!-- One click cycles the strip's skin (Card -> Segmented -> Obsidian). The
+           skin is a TabView property, so this is an ordinary bound command: the
+           page never touches the control. -->
+      <Button Content="{Binding TabStyleLabel}" Command="{Binding CycleTabStyleCommand}"
+              FontSize="11" Height="20" Padding="8,0" CornerRadius="5"
+              VerticalAlignment="Center" HorizontalAlignment="Right"
+              Background="ControlFill" BorderBrush="CardBorder" BorderThickness="1"
+              Foreground="TextSecondary"/>
+    </StatusBar>
 
     <!-- ================= 4. The dialog, declared once ================= -->
     <ContentDialog x:Name="ShowcaseDialog"

@@ -75,7 +75,7 @@ Windows 上做原生界面，传统有两条路：Win32 裸写（繁琐、易错
 | 图像 | `Image`（可注入解码器）· `SvgImage`（内置 SVG 光栅化）· `PersonPicture` |
 | 状态 | `ProgressBar` · `ProgressRing` · `LoadingSpinner`（四种等待动画） |
 | 集合 | `ListBox` + `DataTemplate` · `VariableList`（**可变行高**虚拟列表，行高由模型 `RowHeight` 给出） · `TreeView`（层级/展开/选中） · `TabView`（切换/关闭/新建） |
-| 外壳 | `MenuBar` · `MenuBarItem` · `MenuFlyout` · `MenuFlyoutItem` · `MenuFlyoutSubItem` · `MenuFlyoutSeparator` · `CommandBar` · `AppBarButton` · `AppBarSeparator` · `AppBarToggleButton` · `ContentDialog` |
+| 外壳 | `MenuBar` · `MenuBarItem` · `MenuFlyout` · `MenuFlyoutItem` · `MenuFlyoutSubItem` · `MenuFlyoutSeparator` · `CommandBar` · `AppBarButton` · `AppBarSeparator` · `AppBarToggleButton` · `ContentDialog` · `StatusBar`（分段状态栏：子项从左流式排布，`HorizontalAlignment="Right"` 的子项贴右边；放不下时**收窄**而非换行（配合 `TextTrimming` 省略），可选分隔线） · `FindReplaceBar`（查找/替换条，由 `TextBox`+`ToggleButton`+`Button` **组合**而成：`Query`/`Replacement`/`MatchCase`/`WholeWord`/`UseRegex` 双向、`StatusText` 文案、`FindNextCommand`/`FindPreviousCommand`/`ReplaceCommand`/`ReplaceAllCommand`/`CloseCommand` 命令槽，`ShowReplace` 折叠替换行、`IsReadOnly` 只禁用替换，Esc 关闭；查找策略留在应用侧） |
 
 面板放置属性写在**子元素**上（本框架无附加属性语法）：
 
@@ -224,7 +224,7 @@ samples/                ← 示例，单向依赖框架
     theming/               **已实现** Light/Dark 实时切换与 token 面板
     usercontrol/           **已实现** 三层独立数据源 + 主 WAML 内嵌两 VM + ServerEditor.waml 子页回传
     animation/             **已实现** 四种等待动画 + 阻尼移动 / 渐隐渐显 / 缩放三种组件变换
-    showcase/              **已实现** 无边框窗口 + 页面自绘标题栏 + RichText / Splitter / VariableList + 可切换的 TabView 皮肤（Card / Segmented / Obsidian）
+    showcase/              **已实现** 无边框窗口 + 页面自绘标题栏 + RichText / Splitter / VariableList + StatusBar 状态栏 + FindReplaceBar 查找条 + 可切换的 TabView 皮肤（Card / Segmented / Obsidian）
     basic_py/              **已实现** Python ViewModel 驱动 UI（main.py / wui.py / native 桥接 / exe 启动器）
 
 tests/   bench/   tools/     ← 框架级工具，不依赖示例
@@ -251,7 +251,7 @@ tests/   bench/   tools/     ← 框架级工具，不依赖示例
 | 7 | `animation` | **四种主流等待动画**：Windows 式转圈 / 四竖条 / 五球越顶回队首 / 三点弹跳，共用一个注入式相位 | **已实现** |
 | 8 | `basic_py` | **Python 驱动 MVVM**：ViewModel 用 Python 写，C++ 只做 UI 引擎 | **已实现**（经 CMake 构建） |
 | 9 | `charts` | **成本**：百万点实时流、四种降采样、实测帧率 | **已实现** |
-| 10 | `showcase` | **窗口外壳 + 新组件**：无边框窗口与页面自绘标题栏（`HostOptions::borderless`）、RichText/Run 富文本、Splitter 可拖分栏、VariableList 可变行高虚拟列表 | **已实现** |
+| 10 | `showcase` | **窗口外壳 + 新组件**：无边框窗口与页面自绘标题栏（`HostOptions::borderless`）、RichText/Run 富文本、Splitter 可拖分栏、VariableList 可变行高虚拟列表、StatusBar 分段状态栏、FindReplaceBar 组合式查找替换条 | **已实现** |
 
 九个示例分工明确：`basic` 是**入门页**（五个控件、一个数据源，看完就会写第一段 WAML），`list` 是**布局验收现场**（六个面板装进一个真实页面，也因此暴露了 `auto` 列宽、跨行重叠、文字换行三个缺陷），`editor` 是**集成点**（把文件对话框、菜单、工具栏、标签页、模态确认串成一个能真用的窗口），`binding` 是**行为对照 + 校验最佳实践**（四种绑法并排；规则集中在 VM，WAML 只绑定 UI-ready 的错误文本、红框颜色和 `!` 标记），`theming` 是**颜色分层**（token 跟主题走、字面量不动），`usercontrol` 是**数据源分层与页面组合**（一份模板三份数据，主 WAML 内嵌两个 VM，第二个 WAML 子页带第三个 VM 并把结果回传给主 VM），`animation` 是**时间边界**（一个注入的 `dt` 同时驱动四种等待动画和三种组件属性变换，暂停即冻结、快照仍确定性），`charts` 是**成本**（同一份百万点数据，开与不关降采样的帧时间当场量给你看），`basic_py` 是**语言边界**（ViewModel 用 Python 写，UI 引擎与绑定仍是 C++）。
 
@@ -275,7 +275,7 @@ tests/   bench/   tools/     ← 框架级工具，不依赖示例
 | P1 常用增强 | 16（**14 已完成**） | ✅ `ComboBox` `Flyout` `ToolTip` `Popup` `ContentDialog` `AutoSuggestBox` `MenuFlyout` `CommandBar` `AppBarButton` `AppBarToggleButton` `AppBarSeparator` `MenuBar` `BreadcrumbBar` `RatingControl` ／ 待做 `TeachingTip` `SplitView` | 进行中 |
 | P2 长尾 | 51 | 虚拟化集合、日期时间、动画过渡、导航容器、媒体等 | 按需，不承诺 |
 
-目前 **61 个控件可用**（原有 9 个 + 6 个布局面板 + 10 个外壳控件 + P0 补齐的 17 个 + P1 弹出的 8 个 + 图表 `Chart`/`ChartPlot` + `LoadingSpinner` + `AppBarToggleButton`/`BreadcrumbBar`/`RatingControl` + `SvgImage` + `ContentHost` + `RichText`/`Run` + `Splitter` + `VariableList`）。框架改造已全部完成：`Grid` 行列布局、`VariableSizedWrapGrid` 跨行列换行、`TextBlock`/`TextBox` 文字换行（`TextBox` 还可显式 `TextWrapping`、内置滚动条与 `AutoScroll` 跟随最新文本）、**浮层子系统**（`OverlayLayer`，同时解锁菜单、工具栏溢出与模态）、**单选模型**、**快捷键路由**、**`RelativePanel` 附加属性与按名查兄弟**、**`Image` 的 WIC 解码（可注入）**、**`PaintCtx` 画线/椭圆/位图**、**`RadioButton` 组作用域**、**`HorizontalAlignment`/`VerticalAlignment`**、**`FontFamily` 等宽字体**、**承载任意控件子树的 `Flyout` 浮层**、**`VisualState` 与动画过渡**、**`Popup` 原语与 `AutoSuggestBox`**、**`LoadingSpinner` 的四种等待动画**、**`Expander.IsExpanded` 可绑定**、**`AppBarToggleButton`/`BreadcrumbBar`/`RatingControl`**、**`TextBox` 鼠标选区与剪贴板（`IClipboardService`）**、**内置 SVG 光栅化的 `SvgImage`**、**`TextBlock` 的 `TextTrimming`/`LineHeight`、`ProgressBar.Maximum`、`Slider.SmallChange`、`Chart.AxisLeftPadding` 等细化属性**。
+目前 **63 个控件可用**（原有 9 个 + 6 个布局面板 + 10 个外壳控件 + P0 补齐的 17 个 + P1 弹出的 8 个 + 图表 `Chart`/`ChartPlot` + `LoadingSpinner` + `AppBarToggleButton`/`BreadcrumbBar`/`RatingControl` + `SvgImage` + `ContentHost` + `RichText`/`Run` + `Splitter` + `VariableList` + `StatusBar` + `FindReplaceBar`）。框架改造已全部完成：`Grid` 行列布局、`VariableSizedWrapGrid` 跨行列换行、`TextBlock`/`TextBox` 文字换行（`TextBox` 还可显式 `TextWrapping`、内置滚动条与 `AutoScroll` 跟随最新文本）、**浮层子系统**（`OverlayLayer`，同时解锁菜单、工具栏溢出与模态）、**单选模型**、**快捷键路由**、**`RelativePanel` 附加属性与按名查兄弟**、**`Image` 的 WIC 解码（可注入）**、**`PaintCtx` 画线/椭圆/位图**、**`RadioButton` 组作用域**、**`HorizontalAlignment`/`VerticalAlignment`**、**`FontFamily` 等宽字体**、**承载任意控件子树的 `Flyout` 浮层**、**`VisualState` 与动画过渡**、**`Popup` 原语与 `AutoSuggestBox`**、**`LoadingSpinner` 的四种等待动画**、**`Expander.IsExpanded` 可绑定**、**`AppBarToggleButton`/`BreadcrumbBar`/`RatingControl`**、**`TextBox` 鼠标选区与剪贴板（`IClipboardService`）**、**内置 SVG 光栅化的 `SvgImage`**、**`TextBlock` 的 `TextTrimming`/`LineHeight`、`ProgressBar.Maximum`、`Slider.SmallChange`、`Chart.AxisLeftPadding` 等细化属性**。
 
 ---
 

@@ -1545,6 +1545,142 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// StatusBar
+//
+// A one-line strip of segments for the bottom (or top) edge of a window.
+// Children flow from the left in declaration order; a child whose
+// HorizontalAlignment is Right is packed against the right edge instead. That is
+// the whole alignment model: two groups, no attached properties, and nothing a
+// page has to learn beyond the HorizontalAlignment every element already has.
+//
+// A segment that does not fit is NARROWED, never wrapped -- a status strip is one
+// line by definition, and a TextBlock child ellipsises through TextTrimming.
+// Separators (opt-in) are drawn in the gap between neighbouring segments, so a
+// strip of words and a strip of small controls read the same.
+//
+// Why not Border + Grid: the right group, the narrowing rule and separators that
+// line up whatever the segments contain are layout rules of the strip itself, and
+// repeating them in every page's markup is exactly the duplication this exists to
+// remove.
+// ---------------------------------------------------------------------------
+class StatusBar : public Widget {
+public:
+    Size Measure(const Size& available) override;
+    void Arrange(const Rect& finalRect) override;
+    void OnPaint(PaintCtx& ctx, const ThemePalette& palette) override;
+
+    // Rect of the segment for the visible child at `index` (declaration order), or
+    // an empty rect. Exposed for tests and for a page that anchors a flyout to a
+    // particular segment.
+    Rect SegmentBounds(size_t index) const;
+
+private:
+    // One laid-out segment per visible child; filled by Arrange and read by
+    // SegmentBounds and by the separator pass, so neither has to redo the packing.
+    std::vector<Rect> segments_;
+};
+
+// ---------------------------------------------------------------------------
+// FindReplaceBar
+//
+// A find/replace strip COMPOSED from ordinary controls: two TextBoxes, three
+// ToggleButtons, five Buttons and a status label, built in the constructor. This
+// is the framework's answer to "every editor writes its own find bar": the query
+// field IS wui::TextBox -- IME, selection, clipboard, caret and EnterCommand --
+// so there is no second text-editing implementation to keep in sync.
+//
+// The bar knows nothing about a document. It publishes what the user typed and
+// which switches are on (two-way), and runs the commands the page binds for
+// intent (find next, replace, close). Where the buffer lives, what counts as a
+// match and what "replace" writes are the page's decisions; a control that owned
+// them would have to be forked per application.
+//
+// Escape closes: the composed field forwards keys it does not consume to the bar,
+// because the host delivers a key to the focused widget only.
+// ---------------------------------------------------------------------------
+class FindReplaceBar : public Widget {
+public:
+    FindReplaceBar();
+
+    Size Measure(const Size& available) override;
+    void Arrange(const Rect& finalRect) override;
+    void OnPaint(PaintCtx& ctx, const ThemePalette& palette) override;
+    void OnSlotChanged(int slot, const Value& value) override;
+    bool OnKeyDown(int vk) override;
+
+    // The composed controls, for a page that wants to anchor a flyout under the
+    // query field or move focus into it.
+    TextBox* QueryBox() const { return queryBox_; }
+    TextBox* ReplacementBox() const { return replacementBox_; }
+    Widget* MatchCaseToggle() const { return caseToggle_; }
+    Widget* WholeWordToggle() const { return wordToggle_; }
+    Widget* RegexToggle() const { return regexToggle_; }
+    Widget* FindPreviousButton() const { return prevButton_; }
+    Widget* FindNextButton() const { return nextButton_; }
+    Widget* ReplaceButton() const { return replaceButton_; }
+    Widget* ReplaceAllButton() const { return replaceAllButton_; }
+    Widget* CloseButton() const { return closeButton_; }
+    Widget* StatusLabel() const { return statusLabel_; }
+
+private:
+    // Forwards one child's slot change to this bar. Widget already is an
+    // ISlotObserver, but a slot index alone cannot say WHICH child changed, so each
+    // mirrored input gets its own relay.
+    struct SlotRelay final : ISlotObserver {
+        std::function<void(int, const Value&)> fn;
+        void OnSlotChanged(int slot, const Value& value) override {
+            if (fn) fn(slot, value);
+        }
+    };
+
+    void BuildChildren();
+    // Writes one property into a composed child. Missing slots are ignored, so the
+    // bar keeps working if a child type loses a property.
+    static void PushToChild(Widget* child, const char* property, const Value& value);
+    void ApplyShowReplace();
+    void ApplyReadOnly();
+    bool InvokeCommand(int slot);
+
+    TextBox* queryBox_ = nullptr;
+    TextBox* replacementBox_ = nullptr;
+    Widget* caseToggle_ = nullptr;
+    Widget* wordToggle_ = nullptr;
+    Widget* regexToggle_ = nullptr;
+    Widget* prevButton_ = nullptr;
+    Widget* nextButton_ = nullptr;
+    Widget* statusLabel_ = nullptr;
+    Widget* replaceButton_ = nullptr;
+    Widget* replaceAllButton_ = nullptr;
+    Widget* closeButton_ = nullptr;
+
+    SlotRelay queryRelay_;
+    SlotRelay replacementRelay_;
+    SlotRelay caseRelay_;
+    SlotRelay wordRelay_;
+    SlotRelay regexRelay_;
+
+    int slotQuery_ = -1;
+    int slotReplacement_ = -1;
+    int slotMatchCase_ = -1;
+    int slotWholeWord_ = -1;
+    int slotUseRegex_ = -1;
+    int slotShowReplace_ = -1;
+    int slotReadOnly_ = -1;
+    int slotStatusText_ = -1;
+    int slotStatusBrush_ = -1;
+    int slotReplaceText_ = -1;
+    int slotReplaceAllText_ = -1;
+    int slotFindPrev_ = -1;
+    int slotFindNext_ = -1;
+    int slotReplace_ = -1;
+    int slotReplaceAll_ = -1;
+    int slotClose_ = -1;
+    // True while a property is being pushed into a child: the child's own
+    // notification must not mirror back and re-dirty the bar.
+    bool syncing_ = false;
+};
+
+// ---------------------------------------------------------------------------
 // MenuBar / MenuBarItem
 //
 // A horizontal set of titles, each of which drops a menu. The bar does not own

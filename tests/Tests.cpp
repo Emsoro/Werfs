@@ -6253,6 +6253,304 @@ TEST("tabview: titles come from the model, not a placeholder") {
 }
 
 // ===========================================================================
+// Status bar
+//
+// The strip's two rules are geometry, not paint: the right group is packed from
+// the right edge, and a segment that does not fit is NARROWED (which is what makes
+// a TextBlock ellipsise). Both are asserted on the arranged rects, because a
+// screenshot cannot say "the text lost 232 DIPs but stayed on one line".
+// ===========================================================================
+TEST("statusbar: left segments flow, right ones pack against the right edge") {
+    DiagnosticBag bag;
+    auto doc = CompileWaml(
+        "<Page><StatusBar Height=\"26\" Padding=\"10,0,10,0\">"
+        "<TextBlock Text=\"Ln 12, Col 3\" Width=\"90\"/>"
+        "<TextBlock Text=\"Markdown\" Width=\"80\" HorizontalAlignment=\"Right\"/>"
+        "</StatusBar></Page>",
+        ParseOptions{"status1.waml"}, bag);
+    if (!doc) std::printf("    DIAG: %s\n", bag.ToText().c_str());
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    auto* bar = dynamic_cast<StatusBar*>(root->Children()[0].get());
+    CHECK(bar != nullptr);
+    if (!bar) return;
+    root->ForceLayout(Size{500, 240});
+
+    CHECK_NEAR(bar->Bounds().h, 26.0f, 0.01);
+    const Rect left = bar->SegmentBounds(0);
+    const Rect right = bar->SegmentBounds(1);
+    CHECK_NEAR(left.x, bar->Bounds().x + 10.0f, 0.01);
+    CHECK_NEAR(left.w, 90.0f, 0.01);
+    CHECK_NEAR(right.x + right.w, bar->Bounds().x + bar->Bounds().w - 10.0f, 0.01);
+    CHECK_NEAR(right.w, 80.0f, 0.01);
+    // Two groups, one gap, no overlap.
+    CHECK(left.Right() < right.x);
+}
+
+TEST("statusbar: a segment that does not fit is narrowed, not wrapped") {
+    DiagnosticBag bag;
+    auto doc = CompileWaml(
+        "<Page><StatusBar Padding=\"10,0,10,0\" Spacing=\"12\">"
+        "<TextBlock Text=\"a very long status line that cannot fit\" Width=\"300\"/>"
+        "<TextBlock Text=\"100%\" Width=\"300\" HorizontalAlignment=\"Right\"/>"
+        "</StatusBar></Page>",
+        ParseOptions{"status2.waml"}, bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    auto* bar = dynamic_cast<StatusBar*>(root->Children()[0].get());
+    CHECK(bar != nullptr);
+    if (!bar) return;
+    root->ForceLayout(Size{400, 200});
+
+    const Rect left = bar->SegmentBounds(0);
+    const Rect right = bar->SegmentBounds(1);
+    // The right group keeps what it asked for: the tail of a status line is the part
+    // people read last, so it is the left text that gives way.
+    CHECK_NEAR(right.w, 300.0f, 0.01);
+    CHECK(left.w < 300.0f);
+    CHECK(left.Right() <= right.x - 12.0f + 0.01f);
+    CHECK(right.Right() <= bar->Bounds().Right() - 10.0f + 0.01f);
+}
+
+TEST("statusbar: separators are drawn in the gaps, and only when asked") {
+    DiagnosticBag bag;
+    auto doc = CompileWaml(
+        "<Page><StatusBar ShowSeparators=\"True\" Padding=\"0,0,0,0\" Spacing=\"10\">"
+        "<TextBlock Text=\"one\" Width=\"40\"/>"
+        "<TextBlock Text=\"two\" Width=\"40\"/>"
+        "<TextBlock Text=\"three\" Width=\"40\"/>"
+        "</StatusBar></Page>",
+        ParseOptions{"status3.waml"}, bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    auto* bar = dynamic_cast<StatusBar*>(root->Children()[0].get());
+    CHECK(bar != nullptr);
+    if (!bar) return;
+    root->ForceLayout(Size{300, 80});
+
+    RecordingPaintContext rec;
+    bar->OnPaint(rec, MakePalette(ThemeKind::Light));
+    const std::string painted = rec.Text();
+    size_t separators = 0;
+    for (size_t at = painted.find("line ("); at != std::string::npos;
+         at = painted.find("line (", at + 1)) {
+        ++separators;
+    }
+    // Three segments, two gaps. A separator inside a segment would be a layout bug
+    // that still looked like a divider, so the count is the assertion.
+    CHECK_EQ(separators, size_t(2));
+
+    bar->SetSlotValue(bar->SlotOf("ShowSeparators"), Value::Bool(false));
+    RecordingPaintContext off;
+    bar->OnPaint(off, MakePalette(ThemeKind::Light));
+    CHECK(off.Text().find("line (") == std::string::npos);
+}
+
+// ===========================================================================
+// Find / replace bar
+//
+// The bar is COMPOSED from TextBox, ToggleButton and Button, so these tests are
+// about the seams: typing reaches Query, Enter runs EnterCommand, Escape reaches
+// the strip through the field, and a page-set switch reaches the control. A
+// control whose children do not report back is a picture of a find bar.
+// ===========================================================================
+namespace {
+
+class FindVm final : public ObservableObject {
+public:
+    FindVm() {
+        Next.Set(std::make_shared<RelayCommand>([this] { ++nextCalls; }));
+        Prev.Set(std::make_shared<RelayCommand>([this] { ++prevCalls; }));
+        Close.Set(std::make_shared<RelayCommand>([this] { ++closeCalls; }));
+        Make("Query", Query);
+        Make("Case", Case);
+        Make("Status", Status);
+        Make("Next", Next);
+        Make("Prev", Prev);
+        Make("Close", Close);
+    }
+    int nextCalls = 0;
+    int prevCalls = 0;
+    int closeCalls = 0;
+    ObservableProperty<std::wstring> Query{"Query"};
+    ObservableProperty<bool> Case{"Case", false};
+    ObservableProperty<std::wstring> Status{"Status"};
+    ObservableProperty<RefPtr> Next{"Next"};
+    ObservableProperty<RefPtr> Prev{"Prev"};
+    ObservableProperty<RefPtr> Close{"Close"};
+};
+
+// Builds the bar once per test: the markup is the same everywhere, and the point
+// is which VM property each assertion reads.
+struct FindFixture {
+    WidgetPtr root;
+    FindReplaceBar* bar = nullptr;
+    std::shared_ptr<FindVm> vm;
+
+    explicit FindFixture(float width = 720.0f) {
+        DiagnosticBag bag;
+        auto doc = CompileWaml(
+            "<Page><FindReplaceBar"
+            " Query=\"{Binding Query, Mode=TwoWay}\""
+            " MatchCase=\"{Binding Case, Mode=TwoWay}\""
+            " StatusText=\"{Binding Status}\""
+            " FindNextCommand=\"{Binding Next}\""
+            " FindPreviousCommand=\"{Binding Prev}\""
+            " CloseCommand=\"{Binding Close}\"/></Page>",
+            ParseOptions{"find1.waml"}, bag);
+        if (!doc) {
+            std::printf("    DIAG: %s\n", bag.ToText().c_str());
+            return;
+        }
+        root = doc->Instantiate(&g_fakeText);
+        vm = std::make_shared<FindVm>();
+        root->SetDataContext(std::static_pointer_cast<RefObject>(vm));
+        bar = dynamic_cast<FindReplaceBar*>(root->Children()[0].get());
+        if (!bar) return;
+        root->ForceLayout(Size{width, 120});
+    }
+};
+
+void Click(Widget* w) {
+    if (!w) return;
+    const Rect b = w->Bounds();
+    const Point p{b.x + 2.0f, b.y + 2.0f};
+    w->OnPointerDown(p);
+    w->OnPointerUp(p);
+}
+
+} // namespace
+
+TEST("findreplace: typing reaches Query, and Enter and the arrow buttons run the commands") {
+    FindFixture f;
+    CHECK(f.bar != nullptr);
+    if (!f.bar) return;
+    TextBox* query = f.bar->QueryBox();
+    CHECK(query != nullptr);
+    if (!query) return;
+
+    query->SetCaretToEnd();
+    for (wchar_t ch : std::wstring(L"foo")) query->OnChar(ch);
+    CHECK(f.bar->Get<std::wstring>(f.bar->SlotOf("Query")) == L"foo");
+    CHECK(f.vm->Query.Get() == L"foo");
+
+    // Enter in the field runs the bound command through EnterCommand and keeps
+    // focus, so a second Enter cycles to the next hit.
+    query->OnKeyDown(KeyReturn);
+    CHECK_EQ(f.vm->nextCalls, 1);
+
+    Click(f.bar->FindNextButton());
+    CHECK_EQ(f.vm->nextCalls, 2);
+    Click(f.bar->FindPreviousButton());
+    CHECK_EQ(f.vm->prevCalls, 1);
+}
+
+TEST("findreplace: Escape reaches the strip from inside the field") {
+    FindFixture f;
+    CHECK(f.bar != nullptr);
+    if (!f.bar) return;
+    TextBox* query = f.bar->QueryBox();
+    CHECK(query != nullptr);
+    if (!query) return;
+
+    // The host gives a key to the focused widget only. The field does not consume
+    // Escape, so the strip has to see it -- otherwise the bar can only be closed by
+    // clicking its x.
+    CHECK(query->OnKeyDown(KeyEscape));
+    CHECK_EQ(f.vm->closeCalls, 1);
+}
+
+TEST("findreplace: a page-set switch reaches the control, a click reaches the page") {
+    FindFixture f;
+    CHECK(f.bar != nullptr);
+    if (!f.bar) return;
+    Widget* toggle = f.bar->MatchCaseToggle();
+    CHECK(toggle != nullptr);
+    if (!toggle) return;
+    const int slot = toggle->SlotOf("IsChecked");
+    CHECK(!toggle->Get<bool>(slot));
+
+    // ViewModel -> control: restoring a saved search option must show up checked.
+    f.vm->Case.Set(true);
+    CHECK(toggle->Get<bool>(slot));
+
+    // Control -> ViewModel: the user's click has to reach the property, or a saved
+    // option could never be written.
+    Click(toggle);
+    CHECK(!toggle->Get<bool>(slot));
+    CHECK(!f.vm->Case.Get());
+    CHECK(!f.bar->Get<bool>(f.bar->SlotOf("MatchCase")));
+}
+
+TEST("findreplace: status text appears and read-only disables replacing") {
+    FindFixture f;
+    CHECK(f.bar != nullptr);
+    if (!f.bar) return;
+    Widget* status = f.bar->StatusLabel();
+    CHECK(status != nullptr);
+    if (!status) return;
+    // Empty status reserves no room in the row.
+    CHECK(!status->IsVisible());
+
+    f.vm->Status.Set(L"2 / 9");
+    CHECK(status->IsVisible());
+    CHECK(status->Get<std::wstring>(status->SlotOf("Text")) == L"2 / 9");
+
+    Widget* replace = f.bar->ReplaceButton();
+    CHECK(replace != nullptr);
+    if (!replace) return;
+    const int enabled = replace->SlotOf("IsEnabled");
+    CHECK(replace->Get<bool>(enabled));
+
+    f.bar->SetSlotValue(f.bar->SlotOf("IsReadOnly"), Value::Bool(true));
+    CHECK(!replace->Get<bool>(enabled));
+    CHECK(!f.bar->ReplaceAllButton()->Get<bool>(enabled));
+    // Searching a read-only document is still fine: the query keeps working.
+    TextBox* query = f.bar->QueryBox();
+    query->SetCaretToEnd();
+    query->OnChar(L'r');
+    CHECK(f.bar->Get<std::wstring>(f.bar->SlotOf("Query")) == L"r");
+
+    f.bar->SetSlotValue(f.bar->SlotOf("IsReadOnly"), Value::Bool(false));
+    CHECK(replace->Get<bool>(enabled));
+
+    // A find-only bar is the same control with the replace row collapsed.
+    f.bar->SetSlotValue(f.bar->SlotOf("ShowReplace"), Value::Bool(false));
+    CHECK(!f.bar->ReplacementBox()->IsVisible());
+    CHECK(!replace->IsVisible());
+    f.bar->SetSlotValue(f.bar->SlotOf("ShowReplace"), Value::Bool(true));
+    CHECK(f.bar->ReplacementBox()->IsVisible());
+}
+
+TEST("findreplace: the composed controls are laid out in one row") {
+    FindFixture f;
+    CHECK(f.bar != nullptr);
+    if (!f.bar) return;
+    const auto& kids = f.bar->Children();
+    CHECK(kids.size() >= 10);
+    // Every control stays inside the strip, and the query field is the widest of
+    // them: it is the one that asked to stretch.
+    float widest = 0.0f;
+    for (const auto& child : kids) {
+        if (!child->IsVisible()) continue;
+        CHECK(child->Bounds().w > 0.0f);
+        CHECK(child->Bounds().x >= f.bar->Bounds().x - 0.01f);
+        CHECK(child->Bounds().Right() <= f.bar->Bounds().Right() + 0.01f);
+        widest = std::max(widest, child->Bounds().w);
+    }
+    CHECK_NEAR(f.bar->QueryBox()->Bounds().w, widest, 0.01);
+    // One row: every control shares the strip's vertical band.
+    for (const auto& child : kids) {
+        if (!child->IsVisible()) continue;
+        CHECK(child->Bounds().y >= f.bar->Bounds().y - 0.01f);
+        CHECK(child->Bounds().Bottom() <= f.bar->Bounds().Bottom() + 0.01f);
+    }
+}
+
+// ===========================================================================
 // Chart data: downsampling
 //
 // These tests exist because downsampling is the kind of feature where a wrong

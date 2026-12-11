@@ -380,6 +380,74 @@ void TypeRegistry::RegisterBuiltins() {
         add(t);
     }
     {
+        auto t = std::make_shared<TypeInfo>("wui/StatusBar", ContentModel::ManyChildren,
+                                            []() -> WidgetPtr { return std::make_shared<StatusBar>(); });
+        AddLayoutProps(*t);
+        t->Prop("Background", VType::Color, Value::MakeColor(Color{0, 0, 0, 1, Token::CardBackground}),
+                AffectsRender, BindingMode::OneWay, true, true);
+        t->Prop("BorderBrush", VType::Color, Value::MakeColor(Color{0, 0, 0, 1, Token::CardBorder}),
+                AffectsRender, BindingMode::OneWay, true, true);
+        // Thickness, not Number: the usual status strip separates itself from the page
+        // with ONE top hairline ("0,1,0,0"), which a single number cannot express.
+        t->Prop("BorderThickness", VType::Thickness,
+                Value::MakeThickness(Thickness{0, 1, 0, 0}), AffectsRender);
+        t->Prop("Padding", VType::Thickness, Value::MakeThickness(Thickness{10, 0, 10, 0}),
+                AffectsMeasure);
+        t->Prop("Spacing", VType::Number, Value::Number(12), AffectsMeasure);
+        // Off by default: a strip of words reads better as gaps, and a strip of small
+        // controls brings its own borders. Opt in where a divider is wanted.
+        t->Prop("ShowSeparators", VType::Bool, Value::Bool(false), AffectsRender);
+        t->Prop("SeparatorBrush", VType::Color,
+                Value::MakeColor(Color{0, 0, 0, 1, Token::CardBorder}), AffectsRender,
+                BindingMode::OneWay, true, true);
+        add(t);
+    }
+    {
+        auto t = std::make_shared<TypeInfo>("wui/FindReplaceBar", ContentModel::None,
+                                            []() -> WidgetPtr { return std::make_shared<FindReplaceBar>(); });
+        AddLayoutProps(*t);
+        // Inputs. TwoWay for the same reason TextBox.Text is: typing IS the user
+        // changing the value, and the ViewModel has to hear it.
+        t->Prop("Query", VType::Text, Value::Text(L""), AffectsRender, BindingMode::TwoWay);
+        t->Prop("Replacement", VType::Text, Value::Text(L""), AffectsRender, BindingMode::TwoWay);
+        t->Prop("MatchCase", VType::Bool, Value::Bool(false), AffectsRender, BindingMode::TwoWay);
+        t->Prop("WholeWord", VType::Bool, Value::Bool(false), AffectsRender, BindingMode::TwoWay);
+        t->Prop("UseRegex", VType::Bool, Value::Bool(false), AffectsRender, BindingMode::TwoWay);
+        // A find-only bar and a find/replace bar are the same control: this collapses
+        // the replace row instead of growing a second control with its own layout.
+        t->Prop("ShowReplace", VType::Bool, Value::Bool(true), AffectsMeasure);
+        // Read-only greys the replace affordances and leaves the query usable.
+        t->Prop("IsReadOnly", VType::Bool, Value::Bool(false), AffectsRender);
+        // What the page has to say about the search ("3 / 12", "no matches"). Empty
+        // collapses the label, so an unbound bar reserves no room for it.
+        t->Prop("StatusText", VType::Text, Value::Text(L""), AffectsRender);
+        t->Prop("StatusForeground", VType::Color,
+                Value::MakeColor(Color{0, 0, 0, 1, Token::TextSecondary}), AffectsRender,
+                BindingMode::OneWay, true, true);
+        // Labels are properties, not literals: a Chinese page wants 替换, and a
+        // control that hard-codes its own language cannot be used there.
+        t->Prop("ReplaceText", VType::Text, Value::Text(L"Replace"), AffectsRender);
+        t->Prop("ReplaceAllText", VType::Text, Value::Text(L"All"), AffectsRender);
+        t->Prop("Background", VType::Color, Value::MakeColor(Color{0, 0, 0, 1, Token::CardBackground}),
+                AffectsRender, BindingMode::OneWay, true, true);
+        t->Prop("BorderBrush", VType::Color, Value::MakeColor(Color{0, 0, 0, 1, Token::CardBorder}),
+                AffectsRender, BindingMode::OneWay, true, true);
+        t->Prop("BorderThickness", VType::Thickness,
+                Value::MakeThickness(Thickness{0, 1, 0, 0}), AffectsRender);
+        t->Prop("Padding", VType::Thickness, Value::MakeThickness(Thickness{10, 4, 10, 4}),
+                AffectsMeasure);
+        t->Prop("Spacing", VType::Number, Value::Number(8), AffectsMeasure);
+        // Intents. The control never touches a buffer: it publishes "the user asked
+        // for the next hit" and the page decides where the document is and what a
+        // match means.
+        t->Prop("FindPreviousCommand", VType::Ref, Value::Null(), AffectsRender);
+        t->Prop("FindNextCommand", VType::Ref, Value::Null(), AffectsRender);
+        t->Prop("ReplaceCommand", VType::Ref, Value::Null(), AffectsRender);
+        t->Prop("ReplaceAllCommand", VType::Ref, Value::Null(), AffectsRender);
+        t->Prop("CloseCommand", VType::Ref, Value::Null(), AffectsRender);
+        add(t);
+    }
+    {
         auto t = std::make_shared<TypeInfo>("wui/ListBox", ContentModel::None,
                                             []() -> WidgetPtr { return std::make_shared<ListBox>(); });
         AddLayoutProps(*t);

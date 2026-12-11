@@ -98,6 +98,14 @@ public:
 
     void OnSourceChanged(const wui::Value& value) override;
 
+    // --- find bar -----------------------------------------------------------
+    //
+    // FindReplaceBar publishes what was typed and which switches are on, and runs
+    // the commands below for intent. It owns no document and never hides itself:
+    // "next", "replace" and even "close" are the page's decisions, which is what
+    // makes the same control usable in an editor, a log viewer and a browser.
+    void ReportFind(const std::wstring& action);
+
     // --- properties ---------------------------------------------------------
     wui::ObservableProperty<wui::RefPtr> MinimizeCommand{"MinimizeCommand"};
     wui::ObservableProperty<wui::RefPtr> MaximizeCommand{"MaximizeCommand"};
@@ -124,6 +132,19 @@ public:
     wui::ObservableProperty<std::wstring> DialogVerdict{"DialogVerdict"};
 
     wui::ObservableProperty<std::wstring> StatusText{"StatusText"};
+
+    // Find strip: open state (the page owns it), the two-way query and the match
+    // switches, plus one command per intent the control publishes.
+    wui::ObservableProperty<bool> FindOpen{"FindOpen", false};
+    wui::ObservableProperty<std::wstring> FindQuery{"FindQuery"};
+    wui::ObservableProperty<bool> FindMatchCase{"FindMatchCase", false};
+    wui::ObservableProperty<std::wstring> FindStatus{"FindStatus"};
+    wui::ObservableProperty<wui::RefPtr> OpenFindCommand{"OpenFindCommand"};
+    wui::ObservableProperty<wui::RefPtr> FindNextCommand{"FindNextCommand"};
+    wui::ObservableProperty<wui::RefPtr> FindPreviousCommand{"FindPreviousCommand"};
+    wui::ObservableProperty<wui::RefPtr> FindReplaceCommand{"FindReplaceCommand"};
+    wui::ObservableProperty<wui::RefPtr> FindReplaceAllCommand{"FindReplaceAllCommand"};
+    wui::ObservableProperty<wui::RefPtr> CloseFindCommand{"CloseFindCommand"};
 
     // Tab strip skin, bound to TabView.TabStyle, plus the label the switching button
     // shows ("Tab style: Card").
