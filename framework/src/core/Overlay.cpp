@@ -966,7 +966,7 @@ private:
 
         bounds_ = Rect{origin.x, origin.y, size.w, size.h};
         // The card's 8px padding is where the content lives.
-        content_->Arrange(Rect{origin.x + kPad, origin.y + kPad,
+        content_->ArrangeCached(Rect{origin.x + kPad, origin.y + kPad,
                               std::max(0.0f, size.w - kPad * 2),
                               std::max(0.0f, size.h - kPad * 2)});
         active_ = true;

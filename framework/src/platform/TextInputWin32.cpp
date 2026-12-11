@@ -17,6 +17,8 @@
 // position it. Drawing candidates ourselves would mean reimplementing every IME's UI.
 #include "TextInput.h"
 
+#include "Widget.h" // the pipeline talks to the focused widget's composition contract
+
 #include <windows.h>
 #include <imm.h>
 
@@ -165,6 +167,116 @@ Win32TextInputService& Service() {
     return service;
 }
 
+// One composition message at a time.
+//
+// The guard has to wrap the whole WM_IME_* handler, not just the positioning call:
+// ImmSet* is answered with WM_IME_NOTIFY synchronously, from inside the call, and a
+// nested reply must not run the state machine again (the nested ENDCOMPOSITION, for
+// one, would cancel the preview the outer call is still building).
+class ImeScope {
+public:
+    explicit ImeScope(bool& busy) : busy_(busy), active_(!busy) {
+        if (active_) busy_ = true;
+    }
+    ~ImeScope() {
+        if (active_) busy_ = false;
+    }
+    bool Active() const { return active_; }
+    ImeScope(const ImeScope&) = delete;
+    ImeScope& operator=(const ImeScope&) = delete;
+
+private:
+    bool& busy_;
+    bool active_;
+};
+
+// Reads a composition or result string out of the IME context.
+//
+// The two-pass ImmGetCompositionStringW is the documented contract: ask for the size,
+// then ask for the bytes. It returns the length in BYTES, not characters, which is the
+// usual source of buffer overruns here.
+std::wstring ReadCompositionString(HWND hwnd, DWORD which) {
+    HIMC context = ImmGetContext(hwnd);
+    if (context == nullptr) return {};
+    const LONG bytes = ImmGetCompositionStringW(context, which, nullptr, 0);
+    std::wstring result;
+    if (bytes > 0) {
+        result.resize(static_cast<size_t>(bytes) / sizeof(wchar_t));
+        ImmGetCompositionStringW(context, which, result.data(), bytes);
+    }
+    ImmReleaseContext(hwnd, context);
+    return result;
+}
+
+class Win32ImePipeline final : public ImePipeline {
+public:
+    Win32ImePipeline(HWND hwnd, IImeHost* host) : hwnd_(hwnd), host_(host) {}
+
+    void Start() override {
+        ImeScope scope(busy_);
+        if (!scope.Active()) return; // nested echo from our own ImmSet*
+        // Position the candidate window BEFORE the composition begins. If the first
+        // position is wrong the list appears in a corner of the screen and never
+        // recovers, because many IMEs only reposition on subsequent updates.
+        UpdatePosition();
+    }
+
+    void Compose(unsigned long long flags) override {
+        ImeScope scope(busy_);
+        if (!scope.Active()) return;
+        // GCS_RESULTSTR: the user picked a candidate. That is a real edit.
+        // GCS_COMPSTR:   the string is still being built. That is a preview.
+        // Both can arrive together, and the result must win.
+        WidgetPtr focused = host_ ? host_->ImeFocus() : nullptr;
+        if (focused) {
+            if (flags & GCS_RESULTSTR) {
+                focused->CommitComposition(ReadCompositionString(hwnd_, GCS_RESULTSTR));
+            } else if (flags & GCS_COMPSTR) {
+                focused->SetComposition(ReadCompositionString(hwnd_, GCS_COMPSTR));
+            }
+        }
+        UpdatePosition();
+    }
+
+    void End() override {
+        ImeScope scope(busy_);
+        if (!scope.Active()) return;
+        // The IME finished or gave up. If it never sent a result string, the preview
+        // must not be left on screen looking like committed text.
+        if (WidgetPtr focused = host_ ? host_->ImeFocus() : nullptr) {
+            if (focused->Composing()) focused->CancelComposition();
+        }
+    }
+
+    void Notify(unsigned notification) override {
+        ImeScope scope(busy_);
+        if (!scope.Active()) return;
+        // Only the candidate-list notifications report something that actually moved.
+        // IMN_SETCOMPOSITIONWINDOW / IMN_SETCANDIDATEPOS are the IME echoing back the
+        // ImmSet* calls UpdatePosition just made; repositioning on those re-enters
+        // UpdatePosition from inside itself. The service refuses the nested call, but
+        // not asking for the echo keeps the intent clear: we move the list because the
+        // user's composition changed, not because we moved it ourselves.
+        if (notification == IMN_OPENCANDIDATE || notification == IMN_CHANGECANDIDATE) {
+            UpdatePosition();
+        }
+    }
+
+private:
+    void UpdatePosition() {
+        ITextInputService* service = TextInputSystem::Get();
+        WidgetPtr focused = host_ ? host_->ImeFocus() : nullptr;
+        // A widget that cannot describe its caret leaves the candidate window where it
+        // was, which is the right failure: a stale position beats no IME at all.
+        if (service == nullptr || !focused) return;
+        service->MoveCandidateWindow(focused->ImeCaret());
+    }
+
+    HWND hwnd_ = nullptr;
+    IImeHost* host_ = nullptr;
+    bool busy_ = false;
+};
+
 } // namespace
 
 // Installs the service for the life of the window. Called by the host once it has an HWND.
@@ -174,5 +286,10 @@ ITextInputService* CreateWin32TextInputService(void* hwnd) {
 }
 
 IClipboardService* CreateWin32ClipboardService() { return &ClipboardService(); }
+
+std::unique_ptr<ImePipeline> CreateWin32ImePipeline(void* hwnd, IImeHost* host) {
+    if (hwnd == nullptr || host == nullptr) return nullptr;
+    return std::make_unique<Win32ImePipeline>(static_cast<HWND>(hwnd), host);
+}
 
 } // namespace wui

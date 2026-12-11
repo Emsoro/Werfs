@@ -102,6 +102,30 @@ public:
     // --- layout -------------------------------------------------------------
     virtual Size Measure(const Size& available);
     virtual void Arrange(const Rect& finalRect);
+    // Measures only if this widget's inputs could have changed since last time.
+    //
+    // The host lays the tree out on every WM_PAINT, so a re-measure here is the
+    // difference between an idle frame costing O(1) and costing the whole tree. A
+    // cached value is reused while (a) the available size is identical, (b) nothing
+    // inside this widget was invalidated for measure since, and (c) it has been
+    // measured at least once.
+    //
+    // Containers call this for their children instead of Measure(). Controls never
+    // call it on themselves: a control's own Measure is what fills `desired_`.
+    Size MeasureCached(const Size& available);
+    // Arranges only if the assigned rectangle or a measure-affecting input changed.
+    //
+    // Measure caching alone still left every frame doing a full Arrange walk: Measure
+    // returned O(1) per node, but the tree was then positioned from the root down on
+    // every WM_PAINT. A container calls this for its children instead of Arrange(),
+    // so an idle frame stops visiting the grandchildren at all -- and after a change,
+    // only the path whose rect or desired size moved is re-arranged.
+    void ArrangeCached(const Rect& finalRect);
+    // Escape hatch for a control whose layout depends on MODEL state that changes
+    // without going through Invalidate() -- a tree node's IsExpanded is a property of
+    // the node, not of the control. Returning false forces a re-measure even when the
+    // epoch says otherwise. Default: the epoch is sufficient.
+    virtual bool LayoutCacheUsable() const { return true; }
     const Rect& Bounds() const { return bounds_; }
     const Size& DesiredSize() const { return desired_; }
     void Invalidate(uint32_t flags);
@@ -221,6 +245,14 @@ public:
     // --- invalidation counters (for tests / profiling) -----------------------
     static inline uint64_t LayoutCount = 0;
     static inline uint64_t PaintCount = 0;
+    // Arrange passes actually performed, i.e. cache misses. Counted where the cache
+    // is consulted (ArrangeCached), so it is honest about work done rather than about
+    // how many controls happen to inherit the base Measure.
+    static inline uint64_t ArrangeCount = 0;
+    // Monotonic clock for "when was this invalidated / measured". Bumped by every
+    // measure-affecting invalidation; a widget is a cache hit while its own stamp is
+    // not older than the last invalidation that reached it.
+    static inline uint64_t LayoutEpoch = 1;
 
     // ISlotObserver (used by TwoWay bindings)
     void OnSlotChanged(int slot, const Value& value) override;
@@ -306,6 +338,22 @@ protected:
     std::shared_ptr<VisualStateHost> visualStateHost_;
     Rect bounds_;
     Point paintOffset_{0, 0};
+    // Measure cache. `measuredAt_` is the LayoutEpoch of the last completed measure,
+    // `dirtiedAt_` the epoch of the last invalidation that reached this widget (walking
+    // up from whatever changed). measuredAt_ >= dirtiedAt_ means "nothing inside me
+    // has changed since I was measured", which is the only condition under which the
+    // cached desired size may be handed back.
+    uint64_t measuredAt_ = 0;
+    uint64_t dirtiedAt_ = 0;
+    float measuredWidth_ = -1.0f;
+    float measuredHeight_ = -1.0f;
+    // Arrange cache, the same idea one phase later: `arrangedAt_` is the epoch of the
+    // last completed Arrange and `arrangedRect_` the rectangle it was given. Both have
+    // to still match for the pass to be skipped, because a parent can hand a child a
+    // different slot without anything having been invalidated (a window resize).
+    uint64_t arrangedAt_ = 0;
+    Rect arrangedRect_{0, 0, 0, 0};
+    bool arranged_ = false;
     // Owned by the root only; see SetOverlay.
     OverlayLayer* overlay_ = nullptr;
     Size desired_;

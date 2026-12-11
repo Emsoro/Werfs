@@ -692,7 +692,7 @@ Size Chart::Measure(const Size& available) {
     // invite a page to shrink the plot until the labels overlap.
     const float plotW = std::max(1.0f, innerW - static_cast<float>(paddingLeft_ + paddingRight_));
     const float plotH = std::max(1.0f, innerH - static_cast<float>(paddingTop_ + paddingBottom_));
-    plot_->Measure(Size{plotW, plotH});
+    plot_->MeasureCached(Size{plotW, plotH});
     desired_ = Size{innerW, innerH};
     ApplySizeConstraints();
     return desired_;
@@ -704,7 +704,7 @@ void Chart::Arrange(const Rect& finalRect) {
     const Rect inner{finalRect.x + margin.l, finalRect.y + margin.t,
                      std::max(1.0f, finalRect.w - margin.H()),
                      std::max(1.0f, finalRect.h - margin.V())};
-    plot_->Arrange(Rect{inner.x + static_cast<float>(paddingLeft_),
+    plot_->ArrangeCached(Rect{inner.x + static_cast<float>(paddingLeft_),
                         inner.y + static_cast<float>(paddingTop_),
                         std::max(1.0f, inner.w - static_cast<float>(paddingLeft_ + paddingRight_)),
                         std::max(1.0f, inner.h - static_cast<float>(paddingTop_ + paddingBottom_))});

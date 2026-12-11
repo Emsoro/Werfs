@@ -101,6 +101,224 @@ float DWriteTextService::LineHeight(float fontSize, const std::wstring&) {
 }
 
 // ---------------------------------------------------------------------------
+// HwndPaintContext
+// ---------------------------------------------------------------------------
+struct HwndPaintContext::Impl {
+    ComPtr<ID2D1HwndRenderTarget> target;
+    ComPtr<IDWriteFactory> dwrite;
+    ThemePalette palette = LightPalette();
+    std::map<uint32_t, ComPtr<ID2D1SolidColorBrush>> brushes;
+    std::map<std::wstring, ComPtr<IDWriteTextFormat>> formats;
+    std::vector<float> opacities;
+    std::vector<D2D1_MATRIX_3X2_F> transforms;
+
+    static D2D1_RECT_F R(const Rect& r) { return D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h); }
+
+    // Opacity is folded into the colour at draw time rather than pushed into D2D:
+    // the only colour a backend sees is already resolved, so a faded subtree is one
+    // alpha multiplication instead of a layer per widget.
+    Color Tint(Color c) const {
+        if (c.token != Token::None) return c;
+        for (float o : opacities) c.a *= o;
+        return c;
+    }
+
+    ID2D1SolidColorBrush* Brush(const Color& c) {
+        const uint32_t key = (static_cast<uint32_t>(c.a * 255 + 0.5f) << 24) |
+                             (static_cast<uint32_t>(c.r * 255 + 0.5f) << 16) |
+                             (static_cast<uint32_t>(c.g * 255 + 0.5f) << 8) |
+                             static_cast<uint32_t>(c.b * 255 + 0.5f);
+        auto it = brushes.find(key);
+        if (it != brushes.end()) return it->second.Get();
+        ComPtr<ID2D1SolidColorBrush> brush;
+        if (!target || FAILED(target->CreateSolidColorBrush(D2D1::ColorF(c.r, c.g, c.b, c.a),
+                                                            brush.GetAddressOf()))) {
+            return nullptr;
+        }
+        return brushes.emplace(key, brush).first->second.Get();
+    }
+
+    IDWriteTextFormat* Format(float fontSize, int weight, const std::wstring& family) {
+        // Family is part of the key: two families at one size are different formats.
+        const std::wstring key = std::to_wstring(static_cast<int>(fontSize * 4)) + L"/" +
+                                 std::to_wstring(weight) + L"/" + family;
+        auto it = formats.find(key);
+        if (it != formats.end()) return it->second.Get();
+        if (!dwrite) return nullptr;
+        ComPtr<IDWriteTextFormat> format;
+        if (FAILED(dwrite->CreateTextFormat(
+                family.empty() ? L"Segoe UI" : family.c_str(), nullptr,
+                static_cast<DWRITE_FONT_WEIGHT>(FontWeightToDWrite(weight)),
+                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fontSize, L"",
+                format.GetAddressOf()))) {
+            return nullptr;
+        }
+        format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        return formats.emplace(key, format).first->second.Get();
+    }
+};
+
+HwndPaintContext::HwndPaintContext() : impl_(std::make_unique<Impl>()) {}
+HwndPaintContext::~HwndPaintContext() = default;
+
+void HwndPaintContext::Attach(ID2D1HwndRenderTarget* target, IDWriteFactory* dwrite) {
+    // Everything cached was created BY the previous target (or for its DPI), so a
+    // new one must not inherit any of it.
+    impl_->brushes.clear();
+    impl_->formats.clear();
+    impl_->target = target;
+    impl_->dwrite = dwrite;
+}
+
+void HwndPaintContext::SetPalette(const ThemePalette& palette) { impl_->palette = palette; }
+
+void HwndPaintContext::SetDpi(float dpi) {
+    // The target keeps its pixel size; only the DIP -> pixel mapping changes, so a
+    // resize is the host's business (WM_SIZE), not this call's.
+    if (impl_->target) impl_->target->SetDpi(dpi, dpi);
+    ClearCaches();
+}
+
+void HwndPaintContext::ClearCaches() {
+    impl_->brushes.clear();
+    impl_->formats.clear();
+}
+
+bool HwndPaintContext::Valid() const { return impl_->target != nullptr; }
+
+void HwndPaintContext::FillRect(const Rect& r, const Color& c) {
+    auto* b = impl_->Brush(impl_->Tint(ResolveColor(c, impl_->palette)));
+    if (b) impl_->target->FillRectangle(Impl::R(r), b);
+}
+
+void HwndPaintContext::FillRoundRect(const Rect& r, float radius, const Color& c) {
+    auto* b = impl_->Brush(impl_->Tint(ResolveColor(c, impl_->palette)));
+    if (b) impl_->target->FillRoundedRectangle(D2D1::RoundedRect(Impl::R(r), radius, radius), b);
+}
+
+void HwndPaintContext::StrokeRect(const Rect& r, const Color& c, float width, float radius) {
+    auto* b = impl_->Brush(impl_->Tint(ResolveColor(c, impl_->palette)));
+    if (b) impl_->target->DrawRoundedRectangle(D2D1::RoundedRect(Impl::R(r), radius, radius), b, width);
+}
+
+void HwndPaintContext::FillEllipse(const Rect& r, const Color& c) {
+    auto* b = impl_->Brush(impl_->Tint(ResolveColor(c, impl_->palette)));
+    if (!b) return;
+    impl_->target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(r.x + r.w * 0.5f, r.y + r.h * 0.5f),
+                                             r.w * 0.5f, r.h * 0.5f),
+                               b);
+}
+
+void HwndPaintContext::DrawLine(const Point& a, const Point& b, const Color& c, float width) {
+    auto* brush = impl_->Brush(impl_->Tint(ResolveColor(c, impl_->palette)));
+    if (brush) impl_->target->DrawLine(D2D1::Point2F(a.x, a.y), D2D1::Point2F(b.x, b.y), brush, width);
+}
+
+void HwndPaintContext::DrawBitmap(const Bitmap* bitmap, const Rect& dest, const Rect* clip) {
+    if (bitmap == nullptr || !bitmap->Valid() || !impl_->target) return;
+    // Premultiply on the way in: the decoder hands out straight alpha and D2D wants
+    // premultiplied, or transparent edges show bright fringes.
+    std::vector<uint32_t> premul(bitmap->pixels.size());
+    for (size_t i = 0; i < bitmap->pixels.size(); ++i) {
+        const uint32_t p = bitmap->pixels[i];
+        const uint32_t a = (p >> 24) & 0xFF;
+        const uint32_t r = ((p >> 16) & 0xFF) * a / 255;
+        const uint32_t g = ((p >> 8) & 0xFF) * a / 255;
+        const uint32_t b = (p & 0xFF) * a / 255;
+        premul[i] = (a << 24) | (r << 16) | (g << 8) | b;
+    }
+    ComPtr<ID2D1Bitmap> d2d;
+    const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    if (FAILED(impl_->target->CreateBitmap(
+            D2D1::SizeU(static_cast<UINT32>(bitmap->width), static_cast<UINT32>(bitmap->height)),
+            premul.data(), static_cast<UINT32>(bitmap->width) * 4, props, d2d.GetAddressOf()))) {
+        return;
+    }
+    if (clip != nullptr) {
+        // Circular crop for PersonPicture: an ellipse mask, not an axis-aligned clip,
+        // because clipping to the bounding box would leave the picture's corners.
+        ComPtr<ID2D1Factory> factory;
+        impl_->target->GetFactory(factory.GetAddressOf());
+        ComPtr<ID2D1EllipseGeometry> geom;
+        const D2D1_RECT_F d = Impl::R(dest);
+        if (factory && SUCCEEDED(factory->CreateEllipseGeometry(
+                            D2D1::Ellipse(D2D1::Point2F(d.left + (d.right - d.left) * 0.5f,
+                                                        d.top + (d.bottom - d.top) * 0.5f),
+                                          (d.right - d.left) * 0.5f, (d.bottom - d.top) * 0.5f),
+                            geom.GetAddressOf()))) {
+            ComPtr<ID2D1Layer> layer;
+            D2D1_LAYER_PARAMETERS params = D2D1::LayerParameters();
+            params.geometricMask = geom.Get();
+            params.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
+            params.contentBounds = d;
+            if (SUCCEEDED(impl_->target->CreateLayer(nullptr, layer.GetAddressOf()))) {
+                impl_->target->PushLayer(params, layer.Get());
+                impl_->target->DrawBitmap(d2d.Get(), d, 1.0f,
+                                          D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                impl_->target->PopLayer();
+                return;
+            }
+        }
+    }
+    impl_->target->DrawBitmap(d2d.Get(), Impl::R(dest), 1.0f,
+                              D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+}
+
+void HwndPaintContext::DrawText(const std::wstring& text, const Rect& r, const Color& c,
+                                float fontSize, int weight, TextAlign align,
+                                const std::wstring& family) {
+    if (!impl_->target || text.empty()) return;
+    auto* b = impl_->Brush(impl_->Tint(ResolveColor(c, impl_->palette)));
+    auto* f = impl_->Format(fontSize, weight, family);
+    if (!b || !f) return;
+    f->SetTextAlignment(align == TextAlign::Center   ? DWRITE_TEXT_ALIGNMENT_CENTER
+                        : align == TextAlign::Right ? DWRITE_TEXT_ALIGNMENT_TRAILING
+                                                    : DWRITE_TEXT_ALIGNMENT_LEADING);
+    // DrawTextW, not DrawText: winuser.h maps DrawText onto DrawTextW under
+    // UNICODE, and d2d1.h is parsed in this translation unit while that macro is
+    // live -- so the interface member itself is named DrawTextW here. The #undef
+    // further up only affects source text below it. (Same call the snapshot
+    // renderer below already makes.)
+    ID2D1RenderTarget* target = impl_->target.Get();
+    target->DrawTextW(text.c_str(), static_cast<UINT32>(text.size()), f, Impl::R(r), b,
+                      D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+
+void HwndPaintContext::PushClip(const Rect& r) {
+    if (impl_->target) impl_->target->PushAxisAlignedClip(Impl::R(r), D2D1_ANTIALIAS_MODE_ALIASED);
+}
+
+void HwndPaintContext::PopClip() {
+    if (impl_->target) impl_->target->PopAxisAlignedClip();
+}
+
+void HwndPaintContext::PushOpacity(float multiplier) { impl_->opacities.push_back(multiplier); }
+
+void HwndPaintContext::PopOpacity() {
+    if (!impl_->opacities.empty()) impl_->opacities.pop_back();
+}
+
+void HwndPaintContext::PushTransform(const PaintTransform& t) {
+    if (!impl_->target) return;
+    D2D1_MATRIX_3X2_F current{};
+    impl_->target->GetTransform(&current);
+    impl_->transforms.push_back(current);
+    const D2D1_POINT_2F pivot = D2D1::Point2F(t.pivot.x, t.pivot.y);
+    const D2D1_MATRIX_3X2_F local =
+        D2D1::Matrix3x2F::Scale(t.scaleX, t.scaleY, pivot) *
+        D2D1::Matrix3x2F::Rotation(t.rotation, pivot) *
+        D2D1::Matrix3x2F::Translation(t.translate.x, t.translate.y);
+    impl_->target->SetTransform(current * local);
+}
+
+void HwndPaintContext::PopTransform() {
+    if (!impl_->target || impl_->transforms.empty()) return;
+    impl_->target->SetTransform(impl_->transforms.back());
+    impl_->transforms.pop_back();
+}
+
+// ---------------------------------------------------------------------------
 // D2DSnapshotRenderer
 // ---------------------------------------------------------------------------
 struct D2DSnapshotRenderer::Impl {

@@ -186,6 +186,255 @@ void TextBlock::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
 }
 
 // ---------------------------------------------------------------------------
+// RichText / Run
+// ---------------------------------------------------------------------------
+
+Size Run::Measure(const Size&) {
+    // A Run is a declaration, not a control: its text is measured by the
+    // paragraph that owns it, so asking it for a size must not invent one.
+    desired_ = Size{0, 0};
+    return desired_;
+}
+
+namespace {
+
+// Everything a span needs at paint time, resolved once per run rather than per
+// piece: a piece may be one word, and re-reading six slots per word would make a
+// long paragraph the slowest thing on the page.
+struct SpanStyle {
+    float fontSize = 14.0f;
+    int weight = WeightNormal;
+    std::wstring family;
+    Color color;
+    bool code = false;
+};
+
+SpanStyle StyleOfSpan(const Widget& run, float defaultSize, const std::wstring& defaultFamily) {
+    SpanStyle s;
+    const int sizeSlot = run.SlotOf("FontSize");
+    // 0 means "inherit": a span that says nothing about size is exactly as large
+    // as the paragraph around it, which is what keeps prose readable when one
+    // word is emphasised.
+    const float size = sizeSlot >= 0 ? run.Get<float>(sizeSlot) : 0.0f;
+    s.fontSize = size > 0.0f ? size : defaultSize;
+    const int weightSlot = run.SlotOf("FontWeight");
+    s.weight = weightSlot >= 0 ? run.Get<int>(weightSlot) : WeightNormal;
+    s.family = run.FontFamily();
+    if (s.family.empty()) s.family = defaultFamily;
+    const int fgSlot = run.SlotOf("Foreground");
+    s.color = fgSlot >= 0 ? run.Get<Color>(fgSlot) : Color{0, 0, 0, 1, Token::TextPrimary};
+    const int codeSlot = run.SlotOf("IsCode");
+    s.code = codeSlot >= 0 && run.Get<bool>(codeSlot);
+    return s;
+}
+
+} // namespace
+
+void RichText::BuildLayout(float wrapWidth) {
+    runs_ = LayoutChildren();
+    lines_.clear();
+    builtWidth_ = wrapWidth;
+    ITextService* svc = TextSystem::Get();
+    if (runs_.empty()) return;
+
+    const int sizeSlot = SlotOf("FontSize");
+    const float defaultSize = sizeSlot >= 0 ? Get<float>(sizeSlot) : 14.0f;
+    const std::wstring defaultFamily = FontFamily();
+
+    Line current;
+    float cursor = 0.0f;
+    auto flush = [&]() {
+        lines_.push_back(current);
+        current = Line{};
+        cursor = 0.0f;
+    };
+    // Appends one slice of one run. Adjacent slices of the same run merge, so a
+    // wrapped word and the space after it stay one DrawText call.
+    auto append = [&](size_t run, size_t offset, size_t length, float width) {
+        if (!current.pieces.empty()) {
+            Piece& last = current.pieces.back();
+            if (last.run == run && last.offset + last.length == offset) {
+                last.length += length;
+                last.width += width;
+                cursor += width;
+                return;
+            }
+        }
+        Piece piece;
+        piece.run = run;
+        piece.offset = offset;
+        piece.length = length;
+        piece.x = cursor;
+        piece.width = width;
+        current.pieces.push_back(piece);
+        cursor += width;
+    };
+    auto measure = [&](const std::wstring& text, const SpanStyle& style) {
+        if (!svc) return static_cast<float>(text.size()) * style.fontSize * 0.55f;
+        // Measured with a sentinel glyph appended and subtracted again: DWrite's
+        // text metrics EXCLUDE trailing whitespace, so a space token measures as
+        // zero and every later piece on the line drifts left by one space -- which
+        // reads as spans overlapping each other. The sentinel gives the trailing
+        // whitespace something to sit in front of.
+        const std::wstring sentinel = L"x";
+        const float withSentinel =
+            svc->Measure(text + sentinel, style.fontSize, style.weight, style.family).w;
+        const float sentinelWidth =
+            svc->Measure(sentinel, style.fontSize, style.weight, style.family).w;
+        return std::max(0.0f, withSentinel - sentinelWidth);
+    };
+
+    for (size_t r = 0; r < runs_.size(); ++r) {
+        const Widget& run = *runs_[r];
+        const int textSlot = run.SlotOf("Text");
+        const std::wstring text = textSlot >= 0 ? run.Get<std::wstring>(textSlot) : std::wstring();
+        if (text.empty()) continue;
+        const SpanStyle style = StyleOfSpan(run, defaultSize, defaultFamily);
+
+        size_t i = 0;
+        while (i < text.size()) {
+            if (text[i] == L'\n') {
+                flush();
+                ++i;
+                continue;
+            }
+            const bool space = text[i] == L' ';
+            size_t end = i + 1;
+            if (!space) {
+                while (end < text.size() && text[end] != L' ' && text[end] != L'\n') ++end;
+            }
+            const std::wstring token = text.substr(i, end - i);
+            const float tokenWidth = measure(token, style);
+
+            if (space) {
+                // A space that would start a line is the one the wrap consumed.
+                if (!current.pieces.empty()) append(r, i, end - i, tokenWidth);
+                i = end;
+                continue;
+            }
+            if (!current.pieces.empty() && wrapWidth > 0 && cursor + tokenWidth > wrapWidth) {
+                flush();
+            }
+            if (wrapWidth > 0 && tokenWidth > wrapWidth) {
+                // A single token wider than the line (a long path, a URL): break it
+                // by character, the same rule TextBlock uses, so it cannot overflow.
+                for (size_t k = i; k < end; ++k) {
+                    const std::wstring ch(1, text[k]);
+                    const float chWidth = measure(ch, style);
+                    if (!current.pieces.empty() && cursor + chWidth > wrapWidth) flush();
+                    append(r, k, 1, chWidth);
+                }
+                i = end;
+                continue;
+            }
+            append(r, i, end - i, tokenWidth);
+            i = end;
+        }
+    }
+    // Always close the last line: an empty paragraph is one line tall, and a
+    // trailing newline means there IS another line after it.
+    flush();
+}
+
+Size RichText::Measure(const Size& available) {
+    const int padSlot = SlotOf("Padding");
+    const int marginSlot = SlotOf("Margin");
+    const Thickness pad = padSlot >= 0 ? Get<Thickness>(padSlot) : Thickness{};
+    const Thickness margin = marginSlot >= 0 ? Get<Thickness>(marginSlot) : Thickness{};
+    const float maxWidth = std::max(0.0f, available.w - pad.H() - margin.H());
+    BuildLayout(maxWidth);
+
+    const int sizeSlot = SlotOf("FontSize");
+    const float defaultSize = sizeSlot >= 0 ? Get<float>(sizeSlot) : 14.0f;
+    ITextService* svc = TextSystem::Get();
+    const float lineH =
+        svc ? svc->LineHeight(defaultSize, FontFamily()) : defaultSize * 1.33f;
+
+    float width = 0;
+    for (const auto& line : lines_) {
+        float w = 0;
+        for (const auto& piece : line.pieces) w += piece.width;
+        width = std::max(width, w);
+    }
+    desired_ = Size{width + pad.H() + margin.H(),
+                    lineH * static_cast<float>(lines_.size()) + pad.V() + margin.V()};
+    ApplySizeConstraints();
+    return desired_;
+}
+
+void RichText::Arrange(const Rect& finalRect) {
+    bounds_ = finalRect;
+    const Thickness pad = Get<Thickness>(SlotOf("Padding"));
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const float wrapWidth = std::max(0.0f, finalRect.w - pad.H() - margin.H());
+    // The parent's final width, not the constraint Measure saw, decides where
+    // lines break -- a Grid star column is routinely narrower than the space the
+    // measure pass was offered.
+    if (wrapWidth != builtWidth_) BuildLayout(wrapWidth);
+    // Runs are declarations: there is no child geometry to arrange.
+}
+
+void RichText::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
+    ++PaintCount;
+    const Thickness pad = Get<Thickness>(SlotOf("Padding"));
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const float originX = bounds_.x + margin.l + pad.l;
+    const float originY = bounds_.y + margin.t + pad.t;
+    const float wrapWidth = bounds_.w - margin.H() - pad.H();
+    if (wrapWidth <= 0) return;
+    if (wrapWidth != builtWidth_) BuildLayout(wrapWidth);
+
+    const int sizeSlot = SlotOf("FontSize");
+    const float defaultSize = sizeSlot >= 0 ? Get<float>(sizeSlot) : 14.0f;
+    const std::wstring defaultFamily = FontFamily();
+    ITextService* svc = TextSystem::Get();
+    const float lineH =
+        svc ? svc->LineHeight(defaultSize, defaultFamily) : defaultSize * 1.33f;
+    const Color codeFill = ResolveColor(Color{0, 0, 0, 1, Token::ControlFill}, palette);
+
+    // One style resolution per run, not per piece: a piece is often a single word,
+    // and re-reading six slots for every word would make a long paragraph the most
+    // expensive thing on the page.
+    std::vector<SpanStyle> styles;
+    styles.reserve(runs_.size());
+    for (const auto& run : runs_) styles.push_back(StyleOfSpan(*run, defaultSize, defaultFamily));
+
+    float y = originY;
+    for (const auto& line : lines_) {
+        for (const auto& piece : line.pieces) {
+            if (piece.run >= runs_.size()) continue;
+            const Widget& run = *runs_[piece.run];
+            const int textSlot = run.SlotOf("Text");
+            if (textSlot < 0) continue;
+            const std::wstring source = run.Get<std::wstring>(textSlot);
+            if (piece.offset >= source.size()) continue;
+            const std::wstring text =
+                source.substr(piece.offset, std::min(piece.length, source.size() - piece.offset));
+            if (text.empty()) continue;
+            const SpanStyle& style = styles[piece.run];
+            const float x = originX + piece.x;
+            // Draw into the REST of the line, not into a box exactly as wide as the
+            // measured piece: DWrite rounds advances, so a box the exact measured
+            // width is a box the text does not quite fit in, and the layout then
+            // wraps the piece onto a second line INSIDE a one-line-tall rect --
+            // every glyph half-clipped, lines stacked on each other. The next piece
+            // paints at its own x, so a wider box costs nothing.
+            const float boxWidth = std::max(piece.width + 2.0f, originX + wrapWidth - x);
+            if (style.code) {
+                // Inline code reads as a boxed token; the fill is what separates it
+                // from the prose when the monospace face alone is not enough.
+                ctx.FillRoundRect(Rect{x - 2.0f, y + 1.0f, piece.width + 4.0f, lineH - 2.0f}, 3.0f,
+                                  Color{codeFill.r, codeFill.g, codeFill.b, 0.7f, Token::None});
+            }
+            ctx.DrawText(text, Rect{x, y, boxWidth, lineH},
+                         ResolveColor(style.color, palette), style.fontSize, style.weight,
+                         TextAlign::Left, style.family);
+        }
+        y += lineH;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Border
 // ---------------------------------------------------------------------------
 Size Border::Measure(const Size& available) {
@@ -200,7 +449,7 @@ Size Border::Measure(const Size& available) {
     float w = 0;
     float h = 0;
     for (auto& c : LayoutChildren()) {
-        const Size s = c->Measure(inner);
+        const Size s = c->MeasureCached(inner);
         w = std::max(w, s.w);
         h = std::max(h, s.h);
     }
@@ -219,7 +468,7 @@ void Border::Arrange(const Rect& finalRect) {
                        finalRect.y + margin.t + pad.t + border.t,
                        std::max(0.0f, finalRect.w - margin.H() - pad.H() - border.H()),
                        std::max(0.0f, finalRect.h - margin.V() - pad.V() - border.V())};
-    for (auto& c : LayoutChildren()) c->Arrange(content);
+    for (auto& c : LayoutChildren()) c->ArrangeCached(content);
 }
 
 void Border::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
@@ -284,7 +533,7 @@ Size ScrollViewer::Measure(const Size& available) {
     float w = 0;
     float h = 0;
     for (auto& c : LayoutChildren()) {
-        const Size s = c->Measure(Size{availW, kUnbounded});
+        const Size s = c->MeasureCached(Size{availW, kUnbounded});
         w = std::max(w, s.w);
         h = std::max(h, s.h);
     }
@@ -315,7 +564,7 @@ void ScrollViewer::Arrange(const Rect& finalRect) {
     // Children are arranged in their own (unscrolled) space; the paint offset
     // and HitTest move them by -offset_ / +offset_ respectively.
     const Rect content{viewport.x, viewport.y, viewport.w, std::max(contentHeight_, viewport.h)};
-    for (auto& c : LayoutChildren()) c->Arrange(content);
+    for (auto& c : LayoutChildren()) c->ArrangeCached(content);
 }
 
 Rect ScrollViewer::ScrollbarTrack() const {
@@ -515,7 +764,7 @@ Size Page::Measure(const Size& available) {
     float totalH = 0;
     float maxW = 0;
     for (auto& c : LayoutChildren()) {
-        const Size s = c->Measure(Size{inner.w, inner.h});
+        const Size s = c->MeasureCached(Size{inner.w, inner.h});
         totalH += s.h;
         maxW = std::max(maxW, s.w);
     }
@@ -561,7 +810,7 @@ void Page::Arrange(const Rect& finalRect) {
     for (auto& c : kids) {
         const float explicitH = c->SlotOf("Height") >= 0 ? c->Get<float>(c->SlotOf("Height")) : 0.0f;
         const float h = explicitH > 0 ? explicitH : c->DesiredSize().h + slack;
-        c->Arrange(Rect{finalRect.x + pad.l, y, contentW, h});
+        c->ArrangeCached(Rect{finalRect.x + pad.l, y, contentW, h});
         y += h;
     }
 }
@@ -583,8 +832,8 @@ Size StackPanel::Measure(const Size& available) {
     for (auto& c : children_) {
         if (!c->IsVisible()) continue;   // Collapsed takes no space at all.
         const Size s = orientation == 0
-                           ? c->Measure(Size{inner.w, std::max(0.0f, inner.h - mainExtent)})
-                           : c->Measure(Size{std::max(0.0f, inner.w - mainExtent), inner.h});
+                           ? c->MeasureCached(Size{inner.w, std::max(0.0f, inner.h - mainExtent)})
+                           : c->MeasureCached(Size{std::max(0.0f, inner.w - mainExtent), inner.h});
         const float main = orientation == 0 ? s.h : s.w;
         const float cross = orientation == 0 ? s.w : s.h;
         if (!first) mainExtent += spacing;
@@ -644,13 +893,13 @@ void StackPanel::Arrange(const Rect& finalRect) {
             // stretched.
             const float childW = hAlign == 0 ? content.w : want.w;
             const float dx = alignX(content.w, childW);
-            c->Arrange(Rect{content.x + dx, cursor, childW, want.h});
+            c->ArrangeCached(Rect{content.x + dx, cursor, childW, want.h});
             cursor += want.h;
         } else {
             // Cross axis is vertical.
             const float childH = vAlign == 0 ? content.h : want.h;
             const float dy = alignY(content.h, childH);
-            c->Arrange(Rect{cursor, content.y + dy, want.w, childH});
+            c->ArrangeCached(Rect{cursor, content.y + dy, want.w, childH});
             cursor += want.w;
         }
     }
@@ -699,9 +948,20 @@ void Button::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
         bg.g *= 0.85f;
         bg.b *= 0.85f;
     } else if (hovered_) {
-        bg.r = std::min(1.0f, bg.r * 1.08f + 0.02f);
-        bg.g = std::min(1.0f, bg.g * 1.08f + 0.02f);
-        bg.b = std::min(1.0f, bg.b * 1.08f + 0.02f);
+        // A near-white surface cannot be brightened: the multiply saturates and the
+        // button looks dead under the pointer, which is exactly what a white card
+        // background did. What the feedback has to say is "this surface changed", and
+        // on a light surface that means going slightly darker.
+        const float luma = 0.2126f * bg.r + 0.7152f * bg.g + 0.0722f * bg.b;
+        if (luma > 0.85f) {
+            bg.r *= 0.94f;
+            bg.g *= 0.94f;
+            bg.b *= 0.94f;
+        } else {
+            bg.r = std::min(1.0f, bg.r * 1.08f + 0.02f);
+            bg.g = std::min(1.0f, bg.g * 1.08f + 0.02f);
+            bg.b = std::min(1.0f, bg.b * 1.08f + 0.02f);
+        }
     }
     const float radius = Get<float>(SlotOf("CornerRadius"));
     ctx.FillRoundRect(box, radius, bg);
@@ -719,6 +979,10 @@ void Button::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     const Rect textBox{box.x + pad.l, box.y + pad.t, box.w - pad.H(), box.h - pad.V()};
     Color fg = ResolveColor(Get<Color>(SlotOf("Foreground")), palette);
     if (!Get<bool>(SlotOf("IsEnabled"))) fg.a *= 0.5f;
+    // DrawText centres the line box vertically (the D2D backend sets
+    // DWRITE_PARAGRAPH_ALIGNMENT_CENTER); what is left of the visual difference
+    // between fonts is the glyph's own ink placement, which a caller fixes with
+    // Padding -- see the caption buttons in samples/showcase.
     ctx.DrawText(Get<std::wstring>(SlotOf("Content")), textBox, fg, Get<float>(SlotOf("FontSize")),
                  Get<int>(SlotOf("FontWeight")), TextAlign::Center);
 }
@@ -1672,7 +1936,7 @@ Size Canvas::Measure(const Size& available) {
     float childW = 0;
     float childH = 0;
     for (auto& c : LayoutChildren()) {
-        const Size s = c->Measure(inner);
+        const Size s = c->MeasureCached(inner);
         // Include the child's own offset, so a canvas without an explicit
         // Height still reports enough room for what is actually visible.
         const float left = c->SlotOf("Canvas.Left") >= 0 ? c->Get<float>(c->SlotOf("Canvas.Left")) : 0;
@@ -1700,7 +1964,7 @@ void Canvas::Arrange(const Rect& finalRect) {
     for (auto& c : LayoutChildren()) {
         const float left = c->SlotOf("Canvas.Left") >= 0 ? c->Get<float>(c->SlotOf("Canvas.Left")) : 0;
         const float top = c->SlotOf("Canvas.Top") >= 0 ? c->Get<float>(c->SlotOf("Canvas.Top")) : 0;
-        c->Arrange(Rect{origin.x + left, origin.y + top, c->DesiredSize().w, c->DesiredSize().h});
+        c->ArrangeCached(Rect{origin.x + left, origin.y + top, c->DesiredSize().w, c->DesiredSize().h});
     }
 }
 
@@ -1851,7 +2115,7 @@ Size Grid::Measure(const Size& available) {
         // be measured without a width limit. Using the column's current (zero)
         // size would collapse every Auto column, which is how list item
         // templates lost their right-hand column.
-        const Size want = c->Measure(Size{hasAuto ? 1.0e6f : std::max(0.0f, cw),
+        const Size want = c->MeasureCached(Size{hasAuto ? 1.0e6f : std::max(0.0f, cw),
                                           std::max(0.0f, ch)});
 
         // Auto tracks grow to the child's desired size, divided across the
@@ -1992,7 +2256,7 @@ void Grid::Arrange(const Rect& finalRect) {
         for (size_t i = c0; i <= c1; ++i) w += colW[i];
         float h = barH * static_cast<float>(r1 - r0);
         for (size_t i = r0; i <= r1; ++i) h += rowH[i];
-        c->Arrange(Rect{colX[c0], rowY[r0], w, h});
+        c->ArrangeCached(Rect{colX[c0], rowY[r0], w, h});
     }
 }
 
@@ -2019,7 +2283,7 @@ Size WrapPanel::Measure(const Size& available) {
     int lines = 0;
 
     for (auto& c : LayoutChildren()) {
-        const Size s = c->Measure(Size{horizontal ? availW : 1.0e6f, horizontal ? 1.0e6f : available.h});
+        const Size s = c->MeasureCached(Size{horizontal ? availW : 1.0e6f, horizontal ? 1.0e6f : available.h});
         const float along = horizontal ? s.w : s.h;
         const float across = horizontal ? s.h : s.w;
         const bool wrap = lineExtent > 0 && (lineExtent + spacing + along) > availW && horizontal;
@@ -2066,8 +2330,8 @@ void WrapPanel::Arrange(const Rect& finalRect) {
             cursor = 0;
             lineCross = 0;
         }
-        if (horizontal) c->Arrange(Rect{x0 + cursor, y0 + lineY, along, across});
-        else c->Arrange(Rect{x0 + lineY, y0 + cursor, across, along});
+        if (horizontal) c->ArrangeCached(Rect{x0 + cursor, y0 + lineY, along, across});
+        else c->ArrangeCached(Rect{x0 + lineY, y0 + cursor, across, along});
         cursor += along + spacing;
         lineCross = std::max(lineCross, across);
     }
@@ -2101,7 +2365,7 @@ Size VariableSizedWrapGrid::Measure(const Size& available) {
     int maxCol = 0;
     for (size_t i = 0; i < children_.size() && i < cells.size(); ++i) {
         const auto& cell = cells[i];
-        children_[i]->Measure(Size{cellW * static_cast<float>(cell.colSpan),
+        children_[i]->MeasureCached(Size{cellW * static_cast<float>(cell.colSpan),
                                    cellH * static_cast<float>(cell.rowSpan)});
         maxRow = std::max(maxRow, cell.row + cell.rowSpan);
         maxCol = std::max(maxCol, cell.col + cell.colSpan);
@@ -2188,7 +2452,7 @@ void VariableSizedWrapGrid::Arrange(const Rect& finalRect) {
     const auto cells = PlanCells(perRow);
     for (size_t i = 0; i < children_.size() && i < cells.size(); ++i) {
         const auto& cell = cells[i];
-        children_[i]->Arrange(Rect{x0 + static_cast<float>(cell.col) * cellW,
+        children_[i]->ArrangeCached(Rect{x0 + static_cast<float>(cell.col) * cellW,
                                    y0 + static_cast<float>(cell.row) * cellH,
                                    cellW * static_cast<float>(cell.colSpan),
                                    cellH * static_cast<float>(cell.rowSpan)});
@@ -2212,7 +2476,7 @@ Size Viewbox::Measure(const Size& available) {
     float w = 0;
     float h = 0;
     for (auto& c : LayoutChildren()) {
-        const Size s = c->Measure(inner);
+        const Size s = c->MeasureCached(inner);
         w = std::max(w, s.w);
         h = std::max(h, s.h);
     }
@@ -2232,7 +2496,7 @@ void Viewbox::Arrange(const Rect& finalRect) {
                    std::max(0.0f, finalRect.h - margin.V() - pad.V())};
     for (auto& c : LayoutChildren()) {
         const Size natural = c->DesiredSize();
-        if (natural.w <= 0 || natural.h <= 0) { c->Arrange(box); continue; }
+        if (natural.w <= 0 || natural.h <= 0) { c->ArrangeCached(box); continue; }
         // Uniform fit: never stretch beyond natural size, only shrink to fit.
         const float sx = box.w > 0 ? box.w / natural.w : 1.0f;
         const float sy = box.h > 0 ? box.h / natural.h : 1.0f;
@@ -2242,7 +2506,7 @@ void Viewbox::Arrange(const Rect& finalRect) {
         const bool stretch = Get<bool>(SlotOf("Stretch"));
         const float cx = stretch ? box.x : box.x + (box.w - w) * 0.5f;
         const float cy = stretch ? box.y : box.y + (box.h - h) * 0.5f;
-        c->Arrange(Rect{cx, cy, w, h});
+        c->ArrangeCached(Rect{cx, cy, w, h});
     }
 }
 
@@ -2289,7 +2553,7 @@ Size Expander::Measure(const Size& available) {
     float bodyH = 0;
     if (expanded_) {
         for (auto& c : LayoutChildren()) {
-            const Size s = c->Measure(inner);
+            const Size s = c->MeasureCached(inner);
             bodyW = std::max(bodyW, s.w);
             bodyH += s.h;
         }
@@ -2313,7 +2577,7 @@ void Expander::Arrange(const Rect& finalRect) {
     const float w = std::max(0.0f, finalRect.w - margin.H() - indent);
     for (auto& c : LayoutChildren()) {
         const float h = c->DesiredSize().h;
-        c->Arrange(Rect{x, y, w, h});
+        c->ArrangeCached(Rect{x, y, w, h});
         y += h;
     }
 }
@@ -2435,6 +2699,11 @@ void Selector::OnSlotChanged(int slot, const Value& value) {
         }
     }
 }
+
+// How many row widgets a virtualized list keeps for reuse. A viewport holds a few
+// dozen rows, so this is roughly "one screen either way": enough to make a scroll
+// free, small enough that the pool can never become a second copy of the model.
+constexpr std::size_t kRowPoolLimit = 64;
 
 ListBox::ListBox() {
     BindType(TypeRegistry::Instance().Find("wui/ListBox"));
@@ -2629,12 +2898,12 @@ void ListBox::OnListChanged(const ListChange& change) {
 
 void ListBox::RebuildItems(ITextService* text) {
     text_ = text;
-    for (auto& w : itemWidgets_) w->DetachBindings();
-    itemWidgets_.clear();
-    ClearChildren();
+    // A template change invalidates the pool; anything else recycles it.
+    const std::shared_ptr<DataTemplate> previousTemplate = template_;
+    template_ = std::dynamic_pointer_cast<DataTemplate>(Get<RefPtr>(slotTemplate_));
+    RecycleRows(previousTemplate == template_);
     realizedFirst_ = 0;
     modelCount_ = list_ ? list_->Count() : 0;
-    template_ = std::dynamic_pointer_cast<DataTemplate>(Get<RefPtr>(slotTemplate_));
     itemHeight_ = std::max(1.0f, Get<float>(SlotOf("ItemHeight")));
     // The window cannot be computed before there is a viewport; UpdateWindow()
     // falls back to "realize everything" until one is known, which is what keeps
@@ -2644,8 +2913,36 @@ void ListBox::RebuildItems(ITextService* text) {
     Invalidate(AffectsMeasure | AffectsRender);
 }
 
+WidgetPtr ListBox::TakePooledRow() {
+    if (pooled_.empty()) return nullptr;
+    WidgetPtr w = std::move(pooled_.back());
+    pooled_.pop_back();
+    return w;
+}
+
+void ListBox::RecycleRows(bool keepForReuse) {
+    // The no-template fallback writes the item's text into a slot, so it cannot be
+    // re-pointed at another item: only template-built rows are pooled.
+    const bool canPool = keepForReuse && template_ && template_->instantiate;
+    for (auto& w : itemWidgets_) {
+        w->DetachBindings();
+        w->SetHovered(false);
+        w->SetPressed(false);
+        if (canPool && pooled_.size() < kRowPoolLimit) pooled_.push_back(w);
+    }
+    itemWidgets_.clear();
+    ClearChildren();
+}
+
 WidgetPtr ListBox::CreateItemWidget(size_t index) {
     RefPtr item = list_ ? list_->ItemAt(index) : nullptr;
+    if (WidgetPtr pooled = TakePooledRow()) {
+        // Reuse: only the data source moves, so a scroll no longer pays template
+        // instantiation once per row per frame.
+        pooled->SetDataContext(item);
+        pooled->AttachBindings(text_);
+        return pooled;
+    }
     WidgetPtr w;
     if (template_ && template_->instantiate) w = template_->instantiate();
     if (!w) {
@@ -2667,9 +2964,7 @@ void ListBox::SetWindow(size_t first, size_t last) {
     // Nothing to do for the overwhelmingly common case: the window did not move.
     if (first == realizedFirst_ && last - first == itemWidgets_.size()) return;
 
-    for (auto& w : itemWidgets_) w->DetachBindings();
-    itemWidgets_.clear();
-    ClearChildren();
+    RecycleRows(true);
     realizedFirst_ = first;
     itemWidgets_.reserve(last - first);
     for (size_t i = first; i < last; ++i) {
@@ -2844,7 +3139,7 @@ Size ListBox::Measure(const Size& available) {
     }
 
     float maxW = 0;
-    for (auto& w : itemWidgets_) maxW = std::max(maxW, w->Measure(inner).w);
+    for (auto& w : itemWidgets_) maxW = std::max(maxW, w->MeasureCached(inner).w);
     if (virtualized_) {
         // Windowed: the height the parent offered IS the viewport, and the width is
         // the offered width rather than the widest realized row. Measuring only what
@@ -2896,7 +3191,7 @@ void ListBox::Arrange(const Rect& finalRect) {
         // Rows are laid out in unscrolled coordinates; paint and hit testing move
         // them by offset_, the same split ScrollViewer uses.
         const float y = content.y + rowH * static_cast<float>(realizedFirst_ + i);
-        itemWidgets_[i]->Arrange(Rect{content.x, y, content.w, rowH});
+        itemWidgets_[i]->ArrangeCached(Rect{content.x, y, content.w, rowH});
     }
     PublishState();
 }
@@ -2998,6 +3293,410 @@ Widget* ListBox::HitTest(const Point& p) {
     return this;
 }
 
+
+// ---------------------------------------------------------------------------
+// VariableList
+// ---------------------------------------------------------------------------
+
+VariableList::VariableList() {
+    BindType(TypeRegistry::Instance().Find("wui/VariableList"));
+    slotItems_ = SlotOf("ItemsSource");
+    slotTemplate_ = SlotOf("ItemTemplate");
+    slotSelectedIndex_ = SlotOf("SelectedIndex");
+    slotSelectedItem_ = SlotOf("SelectedItem");
+}
+
+VariableList::~VariableList() { UnsubscribeSource(); }
+
+void VariableList::SubscribeSource() {
+    auto ref = Get<RefPtr>(slotItems_);
+    auto* list = dynamic_cast<ObservableListBase*>(ref.get());
+    if (list == list_) return;
+    UnsubscribeSource();
+    list_ = list;
+    listRef_ = ref;
+    if (list_) list_->Subscribe(this);
+    RebuildRows();
+}
+
+void VariableList::UnsubscribeSource() {
+    if (list_) list_->Unsubscribe(this);
+    list_ = nullptr;
+    listRef_.reset();
+}
+
+void VariableList::OnSlotChanged(int slot, const Value& value) {
+    if (slot == slotItems_) SubscribeSource();
+    if (slot == slotTemplate_ || slot == SlotOf("ItemHeight")) RebuildRows();
+    Selector::OnSlotChanged(slot, value);
+}
+
+void VariableList::OnListChanged(const ListChange&) {
+    // The offsets are a prefix sum over the model, so ANY change invalidates them.
+    // Rebuilding is linear in the model size, but it replaces what would otherwise
+    // be a per-scroll linear scan -- and an insert can shift every row below it.
+    RebuildRows();
+}
+
+RefPtr VariableList::ItemAt(size_t index) const {
+    if (!list_ || index >= list_->Count()) return nullptr;
+    return list_->ItemAt(index);
+}
+
+float VariableList::HeightOf(size_t index) const {
+    // The model answers, through an optional RowHeight property. Measuring the
+    // template instead would require measuring the whole model, which is exactly
+    // what virtualisation exists to avoid.
+    if (RefPtr item = list_ ? list_->ItemAt(index) : nullptr) {
+        if (PropertyTable* table = item->GetPropertyTable()) {
+            if (const auto* entry = table->Find("RowHeight")) {
+                Value value;
+                double height = 0;
+                if (entry->source->Read(value) && ValueCodec<double>::From(value, height) &&
+                    height > 0) {
+                    return static_cast<float>(height);
+                }
+            }
+        }
+    }
+    return itemHeight_;
+}
+
+float VariableList::RowExtents::ItemExtent(size_t index) const {
+    return owner ? owner->HeightOf(index) : 1.0f;
+}
+
+float VariableList::RowTop(size_t index) const { return virt_.OffsetOf(index); }
+
+void VariableList::RebuildOffsets() {
+    RowExtents extents;
+    extents.owner = this;
+    virt_.Reset(modelCount_, extents, itemHeight_);
+}
+
+void VariableList::RebuildRows() {
+    // Pooled rows belong to the template that created them, so a template change
+    // invalidates the pool; anything else recycles it.
+    const std::shared_ptr<DataTemplate> previousTemplate = template_;
+    template_ = std::dynamic_pointer_cast<DataTemplate>(Get<RefPtr>(slotTemplate_));
+    RecycleRows(previousTemplate == template_);
+    realizedFirst_ = 0;
+    modelCount_ = list_ ? list_->Count() : 0;
+    itemHeight_ = std::max(1.0f, Get<float>(SlotOf("ItemHeight")));
+    RebuildOffsets();
+    ClampScroll();
+    UpdateWindow();
+    Invalidate(AffectsMeasure | AffectsRender);
+}
+
+WidgetPtr VariableList::TakePooledRow() {
+    if (pooled_.empty()) return nullptr;
+    WidgetPtr w = std::move(pooled_.back());
+    pooled_.pop_back();
+    return w;
+}
+
+void VariableList::RecycleRows(bool keepForReuse) {
+    // A row built by the no-template fallback carries its text in a slot rather than
+    // in a binding, so it cannot be re-pointed at another item: only template-built
+    // rows are pooled.
+    const bool canPool = keepForReuse && template_ && template_->instantiate;
+    for (auto& w : itemWidgets_) {
+        w->DetachBindings();
+        w->SetHovered(false);
+        w->SetPressed(false);
+        if (canPool && pooled_.size() < kRowPoolLimit) pooled_.push_back(w);
+    }
+    itemWidgets_.clear();
+    ClearChildren();
+}
+
+void VariableList::SetWindow(size_t first, size_t last) {
+    first = std::min(first, modelCount_);
+    last = std::min(std::max(last, first), modelCount_);
+    // Nothing to do for the overwhelmingly common case: the window did not move.
+    if (first == realizedFirst_ && last - first == itemWidgets_.size()) return;
+    RecycleRows(true);
+    realizedFirst_ = first;
+    itemWidgets_.reserve(last - first);
+    for (size_t i = first; i < last; ++i) {
+        WidgetPtr w = CreateRowWidget(i);
+        itemWidgets_.push_back(w);
+        AddChild(w);
+    }
+    Invalidate(AffectsMeasure | AffectsRender);
+}
+
+WidgetPtr VariableList::CreateRowWidget(size_t index) {
+    RefPtr item = list_ ? list_->ItemAt(index) : nullptr;
+    if (WidgetPtr pooled = TakePooledRow()) {
+        // Reuse: the subtree, its slots and its bindings already exist, so only the
+        // data source moves. This is what keeps a scroll from paying template
+        // instantiation once per row per frame.
+        pooled->SetDataContext(item);
+        pooled->AttachBindings(text_);
+        return pooled;
+    }
+    WidgetPtr w;
+    if (template_ && template_->instantiate) w = template_->instantiate();
+    if (!w) {
+        auto tb = std::make_shared<TextBlock>();
+        tb->BindType(TypeRegistry::Instance().Find("wui/TextBlock"));
+        tb->SetSlotValue(tb->SlotOf("Text"), Value::Text(FormatValueText(Value::Ref(item))));
+        w = tb;
+    }
+    w->SetDataContext(item);
+    w->AttachBindings(text_);
+    return w;
+}
+
+void VariableList::UpdateWindow() {
+    if (!virtualized_) {
+        // Not windowed: the list's height is its content, so every row exists.
+        SetWindow(0, modelCount_);
+        return;
+    }
+    if (modelCount_ == 0) {
+        SetWindow(0, 0);
+        return;
+    }
+    if (virt_.Count() != modelCount_) return;
+
+    // One row of overscan on both sides: a scroll of a few pixels must not throw away
+    // and immediately re-create the row that is about to come back into view. The
+    // binary search inside Compute is what a variable pitch buys -- row 4 000 is found
+    // in ~12 comparisons instead of 4 000 additions.
+    const ItemWindow window =
+        virt_.Compute(offset_, viewportH_ > 0 ? viewportH_ : itemHeight_, itemHeight_);
+    SetWindow(window.first, window.last);
+}
+
+void VariableList::ClampScroll() {
+    maxScroll_ = virt_.MaxOffset(viewportH_);
+    offset_ = virt_.ClampOffset(offset_, viewportH_);
+}
+
+Rect VariableList::ViewportRect() const {
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const Thickness pad = Get<Thickness>(SlotOf("Padding"));
+    return Rect{bounds_.x + margin.l + pad.l, bounds_.y + margin.t + pad.t,
+                std::max(0.0f, bounds_.w - margin.H() - pad.H()),
+                std::max(0.0f, bounds_.h - margin.V() - pad.V())};
+}
+
+Size VariableList::Measure(const Size& available) {
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const Thickness pad = Get<Thickness>(SlotOf("Padding"));
+    itemHeight_ = std::max(1.0f, Get<float>(SlotOf("ItemHeight")));
+    if (list_) modelCount_ = list_->Count();
+    if (virt_.Count() != modelCount_) RebuildOffsets();
+
+    constexpr float kUnbounded = 1.0e6f;
+    const float offeredH = std::max(0.0f, available.h - margin.V() - pad.V());
+    const float explicitH = Get<float>(SlotOf("Height"));
+    const bool bounded = explicitH > 0 || (available.h > 0 && available.h < kUnbounded * 0.5f);
+    const Size inner{std::max(0.0f, available.w - margin.H() - pad.H()),
+                     bounded ? offeredH : available.h};
+
+    virtualized_ = bounded;
+    if (bounded) {
+        // The viewport is what the parent offered; the realized rows are then
+        // measured only to answer "how wide is the content".
+        viewportH_ = explicitH > 0 ? explicitH : offeredH;
+    } else {
+        viewportH_ = 0;
+    }
+    ClampScroll();
+    UpdateWindow();
+
+    float maxW = 0;
+    for (auto& w : itemWidgets_) maxW = std::max(maxW, w->MeasureCached(inner).w);
+    if (virtualized_) {
+        const float h = explicitH > 0 ? explicitH : offeredH;
+        const float w = inner.w > 0 ? inner.w : maxW;
+        desired_ = Size{std::max(120.0f, w + margin.H() + pad.H()), h + margin.V() + pad.V()};
+    } else {
+        const float contentH = virt_.ContentExtent();
+        desired_ = Size{std::max(120.0f, maxW + margin.H() + pad.H()),
+                        contentH + margin.V() + pad.V()};
+    }
+    ApplySizeConstraints();
+    if (virtualized_) {
+        viewportH_ = std::max(0.0f, desired_.h - margin.V() - pad.V());
+        ClampScroll();
+        UpdateWindow();
+    }
+    return desired_;
+}
+
+void VariableList::Arrange(const Rect& finalRect) {
+    bounds_ = finalRect;
+    // An explicit Height declares the viewport; a parent offering a taller slot
+    // must not silently turn it into "as tall as you like" (see ListBox::Arrange).
+    if (virtualized_ && desired_.h > 0 && desired_.h < bounds_.h) bounds_.h = desired_.h;
+    const Rect content = ViewportRect();
+    viewportH_ = content.h;
+    ClampScroll();
+    UpdateWindow();
+    for (size_t i = 0; i < itemWidgets_.size(); ++i) {
+        const size_t model = realizedFirst_ + i;
+        // Rows are laid out in unscrolled coordinates; paint and hit testing move
+        // them by offset_, the same split ScrollViewer and ListBox use.
+        itemWidgets_[i]->ArrangeCached(Rect{content.x, content.y + RowTop(model), content.w,
+                                      std::max(1.0f, HeightOf(model))});
+    }
+}
+
+void VariableList::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
+    ++PaintCount;
+    const int bgSlot = SlotOf("Background");
+    if (bgSlot >= 0) {
+        const Color bg = ResolveColor(Get<Color>(bgSlot), palette);
+        if (bg.a > 0) ctx.FillRect(bounds_, bg);
+    }
+    // The scrollbar is painted in PaintChildrenAt, AFTER the rows: a row template is
+    // free to fill its own background, and a thumb drawn underneath an opaque row is
+    // simply not there.
+}
+
+Rect VariableList::ScrollbarTrack() const {
+    constexpr float kBarW = 6.0f;
+    constexpr float kBarInset = 2.0f;
+    const Rect viewport = ViewportRect();
+    return Rect{viewport.x + viewport.w - kBarW - kBarInset, viewport.y + kBarInset, kBarW,
+                std::max(0.0f, viewport.h - kBarInset * 2)};
+}
+
+float VariableList::ScrollbarThumbHeight() const {
+    const Rect track = ScrollbarTrack();
+    const float contentH = viewportH_ + maxScroll_;
+    if (contentH <= 0) return track.h;
+    return std::max(24.0f, track.h * viewportH_ / contentH);
+}
+
+float VariableList::ScrollbarThumbTop() const {
+    const Rect track = ScrollbarTrack();
+    const float travel = std::max(0.0f, track.h - ScrollbarThumbHeight());
+    const float t = maxScroll_ > 0 ? std::clamp(offset_ / maxScroll_, 0.0f, 1.0f) : 0.0f;
+    return track.y + travel * t;
+}
+
+void VariableList::PaintChildrenAt(PaintCtx& ctx, const ThemePalette& palette,
+                                   const Point& shift) {
+    const Rect viewport = ViewportRect();
+    if (viewport.w <= 0 || viewport.h <= 0) return;
+    const bool clipped = maxScroll_ > 0;
+    const Point childShift = clipped ? Point{shift.x, shift.y - offset_} : shift;
+    if (clipped) ctx.PushClip(viewport);
+    Widget::PaintChildrenAt(ctx, palette, childShift);
+
+    if (selectedIndex_ >= 0) {
+        const int local = selectedIndex_ - static_cast<int>(realizedFirst_);
+        if (local >= 0 && static_cast<size_t>(local) < itemWidgets_.size()) {
+            const Rect row = itemWidgets_[static_cast<size_t>(local)]->Bounds();
+            const Rect painted{row.x + childShift.x, row.y + childShift.y, row.w, row.h};
+            const Color accent =
+                ResolveColor(palette.colors[static_cast<int>(Token::Accent)], palette);
+            ctx.FillRoundRect(painted, 6.0f, Color{accent.r, accent.g, accent.b, 0.18f});
+            ctx.StrokeRect(painted.Deflate(Thickness{0.75f, 0.75f, 0.75f, 0.75f}), accent, 1.5f,
+                           6.0f);
+            ctx.FillRect(Rect{painted.x, painted.y + 4.0f, 3.0f,
+                              std::max(0.0f, painted.h - 8.0f)},
+                         accent);
+        }
+    }
+    // Scrollbar last, so an opaque row background cannot hide it (see OnPaint).
+    if (virtualized_ && maxScroll_ > 0 && viewport.w > 0 && viewport.h > 0) {
+        const Rect track = ScrollbarTrack();
+        const Color trackColor = ResolveColor(Color{0, 0, 0, 1, Token::CardBorder}, palette);
+        ctx.FillRoundRect(track, track.w * 0.5f,
+                          Color{trackColor.r, trackColor.g, trackColor.b, 0.35f});
+        const Color thumbColor = ResolveColor(Color{0, 0, 0, 1, Token::TextSecondary}, palette);
+        ctx.FillRoundRect(Rect{track.x, ScrollbarThumbTop(), track.w, ScrollbarThumbHeight()},
+                          track.w * 0.5f,
+                          Color{thumbColor.r, thumbColor.g, thumbColor.b, 0.55f});
+    }
+    if (clipped) ctx.PopClip();
+}
+
+Widget* VariableList::HitTest(const Point& p) {
+    if (!IsVisible()) return nullptr;
+    // Claim the whole viewport, exactly like ListBox: rows are drawn by this
+    // control and their selection is handled here, so a click must not be
+    // dispatched to a template leaf that knows nothing about selection.
+    return ViewportRect().Contains(p) ? this : nullptr;
+}
+
+bool VariableList::OnPointerWheel(float deltaLines) {
+    if (!virtualized_ || maxScroll_ <= 0) return Widget::OnPointerWheel(deltaLines);
+    constexpr float kLineHeight = 48.0f;
+    ScrollTo(offset_ - deltaLines * kLineHeight);
+    return true;
+}
+
+void VariableList::OnPointerDown(const Point& local) {
+    const Rect viewport = ViewportRect();
+    const float y = local.y - viewport.y;
+    if (y < 0) return;
+    // Rows are arranged unscrolled, and ToLocal already added the scroll back, so
+    // the comparison is against content-space y directly. Adding offset_ again
+    // would select the row a whole screen away from the click.
+    const size_t index = virt_.IndexAt(y);
+    if (index >= modelCount_) return;
+    SetSelectedIndex(static_cast<int>(index));
+}
+
+void VariableList::OnSelectionChanged() {
+    ScrollIntoView(selectedIndex_);
+    Invalidate(AffectsRender);
+}
+
+bool VariableList::OnKeyDown(int vk) {
+    const int count = static_cast<int>(ItemCount());
+    if (count == 0) return Widget::OnKeyDown(vk);
+    const int page = std::max(1, static_cast<int>(viewportH_ / std::max(1.0f, itemHeight_)));
+    switch (vk) {
+    case KeyDown:
+        SetSelectedIndex(std::min(selectedIndex_ + 1, count - 1));
+        return true;
+    case KeyUp:
+        SetSelectedIndex(std::max(selectedIndex_ - 1, 0));
+        return true;
+    case KeyHome:
+        SetSelectedIndex(0);
+        return true;
+    case KeyEnd:
+        SetSelectedIndex(count - 1);
+        return true;
+    case KeyPageDown:
+        SetSelectedIndex(std::min(selectedIndex_ + page, count - 1));
+        return true;
+    case KeyPageUp:
+        SetSelectedIndex(std::max(selectedIndex_ - page, 0));
+        return true;
+    default:
+        return Widget::OnKeyDown(vk);
+    }
+}
+
+void VariableList::ScrollTo(float offset) {
+    ClampScroll();
+    const float target = std::clamp(offset, 0.0f, maxScroll_);
+    if (target == offset_) return;
+    offset_ = target;
+    UpdateWindow();
+    Invalidate(AffectsRender);
+}
+
+void VariableList::ScrollIntoView(int index) {
+    if (!virtualized_ || index < 0 || static_cast<size_t>(index) >= modelCount_) return;
+    const float top = RowTop(static_cast<size_t>(index));
+    const float bottom = RowTop(static_cast<size_t>(index) + 1);
+    float target = offset_;
+    if (top < offset_) target = top;
+    else if (bottom > offset_ + viewportH_) target = bottom - viewportH_;
+    ScrollTo(target);
+}
 
 // ---------------------------------------------------------------------------
 // TreeView
@@ -3102,6 +3801,9 @@ void TreeView::Rebuild() {
         }
     }
     ClampScroll();
+    // Recorded so the measure cache can tell whether a node was expanded or collapsed
+    // behind this control's back (see LayoutCacheUsable).
+    flattenedAt_ = TreeNode::ExpansionEpoch;
     Invalidate(AffectsMeasure | AffectsRender);
 }
 
@@ -3294,7 +3996,6 @@ bool TreeView::ToggleAt(const Point& local) {
     Rebuild();
     return true;
 }
-
 void TreeView::OnPointerDown(const Point& local) {
     if (ToggleAt(local)) return;
     const Rect view = ViewportRect();
@@ -3375,6 +4076,7 @@ TabView::TabView() {
     slotSelectedIndex_ = SlotOf("SelectedIndex");
     slotSelectedItem_ = SlotOf("SelectedItem");
     slotCloseRequested_ = SlotOf("CloseRequested");
+    slotTabStyle_ = SlotOf("TabStyle");
 }
 
 TabView::~TabView() { UnsubscribeSource(); }
@@ -3483,7 +4185,16 @@ Rect TabView::AddButtonBounds() {
 
 Size TabView::Measure(const Size& available) {
     const Thickness margin = Get<Thickness>(SlotOf("Margin"));
-    const float outerW = std::min(available.w, margin.H() + 320.0f);
+    // The content is measured with the width the parent OFFERS, because that is the
+    // width it will be arranged at. Capping it meant wrapping prose was laid out
+    // against 320 DIPs and then stretched into a much wider tab: the lines broke
+    // early and the rest of the tab was empty. The 320 default survives only for a
+    // parent that offers unbounded width (a horizontal scroller), where "as wide as
+    // available" would mean a million DIPs.
+    constexpr float kUnbounded = 1.0e6f;
+    const float outerW = (available.w > 0 && available.w < kUnbounded * 0.5f)
+                             ? available.w
+                             : margin.H() + 320.0f;
     const float innerW = std::max(0.0f, outerW - margin.H());
     EnsureTabWidths();
     float desired = kTabHeight;
@@ -3491,7 +4202,7 @@ Size TabView::Measure(const Size& available) {
     // its own height keeps a short tab from being stretched to fill the window.
     if (selectedIndex_ >= 0) {
         if (Widget* content = TabContentAt(static_cast<size_t>(selectedIndex_))) {
-            const Size s = content->Measure(Size{innerW, 1.0e6f});
+            const Size s = content->MeasureCached(Size{innerW, 1.0e6f});
             desired += s.h;
         }
     }
@@ -3520,10 +4231,10 @@ void TabView::Arrange(const Rect& finalRect) {
     for (size_t i = 0; i < ItemCount(); ++i) {
         if (Widget* content = TabContentAt(i)) {
             if (static_cast<int>(i) == selectedIndex_) {
-                content->Arrange(Rect{finalRect.x + margin.l, contentY, w,
+                content->ArrangeCached(Rect{finalRect.x + margin.l, contentY, w,
                                       std::max(0.0f, finalRect.h - margin.t - kTabHeight)});
             } else {
-                content->Arrange(Rect{0, 0, 0, 0});
+                content->ArrangeCached(Rect{0, 0, 0, 0});
             }
         }
     }
@@ -3538,9 +4249,25 @@ Widget* TabView::TabContentAt(size_t index) {
     return nullptr;
 }
 
+int TabView::TabStyleKind() const {
+    const int style = slotTabStyle_ >= 0 ? Get<int>(slotTabStyle_) : 0;
+    return (style >= 0 && style <= 2) ? style : 0;
+}
+
 void TabView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     ++PaintCount;
     EnsureTabWidths();
+
+    const int skin = TabStyleKind();
+    const auto token = [&palette](Token t) { return palette.colors[static_cast<int>(t)]; };
+    const Color cardBg = token(Token::CardBackground);
+    const Color cardBorder = token(Token::CardBorder);
+    const Color pageBg = token(Token::AppBackground);
+    const Color controlFill = token(Token::ControlFill);
+    const Color controlHover = token(Token::ControlFillHover);
+    const Color accent = token(Token::Accent);
+    const Color textPrimary = token(Token::TextPrimary);
+    const Color textSecondary = token(Token::TextSecondary);
 
     const Color bg = ResolveColor(Get<Color>(SlotOf("Background")), palette);
     if (bg.a > 0) ctx.FillRoundRect(bounds_, 6.0f, bg);
@@ -3548,26 +4275,109 @@ void TabView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     const Rect strip = StripBounds();
     ctx.PushClip(Rect{bounds_.x, bounds_.y, bounds_.w, kTabHeight});
 
-    ITextService* text = TextSystem::Get();
-    const Color accent = palette.colors[static_cast<int>(Token::Accent)];
-    const Color textPrimary = palette.colors[static_cast<int>(Token::TextPrimary)];
-    const Color textSecondary = palette.colors[static_cast<int>(Token::TextSecondary)];
+    // The strip's own surface. Card and Segmented let whatever is behind them show
+    // through; Obsidian is a toolbar-like band separated from the content by one line.
+    if (skin == 2) {
+        ctx.FillRect(strip, cardBg);
+        ctx.DrawLine(Point{strip.x, strip.y + kTabHeight - 1.0f},
+                     Point{strip.x + strip.w, strip.y + kTabHeight - 1.0f}, cardBorder, 1.0f);
+    }
 
-    for (size_t i = 0; i < tabWidths_.size(); ++i) {
+    ITextService* text = TextSystem::Get();
+
+    // Geometry of the Obsidian skin, which reproduces Jmark's tab strip: a 9 DIP top
+    // radius and an 8 DIP outward fillet where the tab meets the strip's baseline.
+    constexpr float kObsidianRadius = 9.0f;
+    constexpr float kObsidianFlare = 8.0f;
+    const float baseline = strip.y + kTabHeight - 1.0f;
+
+    const auto paintTab = [&](size_t i) {
         const Rect tab = TabBounds(i);
         const bool active = static_cast<int>(i) == selectedIndex_;
+        const bool hot = static_cast<int>(i) == hoverTab_;
+        const float left = tab.x;
+        const float right = tab.x + tab.w;
 
-        // Active tab is filled and sits "in front"; inactive ones are flat. This
-        // is the whole affordance -- there are no borders to lean on.
-        if (active) {
-            ctx.FillRoundRect(Rect{tab.x, tab.y + 4.0f, tab.w, tab.h - 4.0f}, 6.0f,
-                              palette.colors[static_cast<int>(Token::CardBackground)]);
+        if (skin == 1) {
+            // Segmented: a row of pills. The active one is the raised surface, the
+            // others sit on a subtle fill so the row reads as one control.
+            const Rect pill{tab.x, tab.y + 5.0f, tab.w, std::max(8.0f, tab.h - 10.0f)};
+            const float radius = pill.h * 0.5f;
+            if (active) {
+                ctx.FillRoundRect(pill, radius, cardBg);
+                ctx.StrokeRect(pill, cardBorder, 1.0f, radius);
+            } else {
+                ctx.FillRoundRect(pill, radius, hot ? controlHover : controlFill);
+            }
+        } else if (skin == 2) {
+            const float top = tab.y + 4.0f;
+            const float bottom = strip.y + kTabHeight;
+            if (active) {
+                // The tab body IS the page surface: it continues into the content area,
+                // which is what makes the active tab read as "the document is open".
+                ctx.FillRoundRect(Rect{left, top, tab.w, bottom - top}, kObsidianRadius, pageBg);
+                // Square the two lower corners so the body reaches the baseline flat.
+                ctx.FillRect(Rect{left, bottom - kObsidianRadius, tab.w, kObsidianRadius}, pageBg);
+                // Outward fillets: fill the corner square, then carve the concave arc
+                // back out with the strip's colour. Without them the tab meets the strip
+                // in two hard right angles and the seam is visible.
+                const auto flare = [&](bool onLeft) {
+                    const Rect corner{onLeft ? left - kObsidianFlare : right,
+                                      baseline - kObsidianFlare, kObsidianFlare,
+                                      kObsidianFlare + 1.0f};
+                    ctx.FillRect(corner, pageBg);
+                    ctx.PushClip(corner);
+                    ctx.FillEllipse(Rect{corner.x - kObsidianFlare,
+                                         baseline - kObsidianFlare * 2.0f,
+                                         kObsidianFlare * 2.0f, kObsidianFlare * 2.0f},
+                                    cardBg);
+                    ctx.PopClip();
+                };
+                flare(true);
+                flare(false);
+                // Open outline: it follows the flare curves so the border melts into the
+                // strip's baseline instead of ending in a corner. A polyline because
+                // PaintCtx has no arc primitive.
+                std::vector<Point> outline;
+                outline.reserve(64);
+                constexpr float kPi = 3.14159265f;
+                const auto arc = [&outline](float cx, float cy, float radius, float a0, float a1) {
+                    constexpr int kSteps = 10;
+                    for (int s = 0; s <= kSteps; ++s) {
+                        const float a = a0 + (a1 - a0) * static_cast<float>(s) / kSteps;
+                        outline.push_back(
+                            Point{cx + radius * std::cos(a), cy + radius * std::sin(a)});
+                    }
+                };
+                arc(left - kObsidianFlare, baseline - kObsidianFlare, kObsidianFlare, kPi * 0.5f, 0.0f);
+                outline.push_back(Point{left, top + kObsidianRadius});
+                arc(left + kObsidianRadius, top + kObsidianRadius, kObsidianRadius, kPi, kPi * 1.5f);
+                outline.push_back(Point{right - kObsidianRadius, top});
+                arc(right - kObsidianRadius, top + kObsidianRadius, kObsidianRadius,
+                    kPi * 1.5f, kPi * 2.0f);
+                outline.push_back(Point{right, baseline - kObsidianFlare});
+                arc(right + kObsidianFlare, baseline - kObsidianFlare, kObsidianFlare, kPi,
+                    kPi * 0.5f);
+                for (size_t k = 1; k < outline.size(); ++k)
+                    ctx.DrawLine(outline[k - 1], outline[k], cardBorder, 1.0f);
+            } else if (hot) {
+                ctx.FillRoundRect(Rect{left, top, tab.w, tab.h - 4.0f}, kObsidianRadius,
+                                  controlHover);
+            }
+        } else if (active) {
+            // Card (the original look): the active tab is filled and sits "in front",
+            // with an accent underline. Inactive ones are flat -- the affordance is
+            // the fill plus that line.
+            ctx.FillRoundRect(Rect{tab.x, tab.y + 4.0f, tab.w, tab.h - 4.0f}, 6.0f, cardBg);
             ctx.FillRect(Rect{tab.x + 4.0f, tab.y + tab.h - 2.0f, tab.w - 8.0f, 2.0f}, accent);
         }
 
         // Title comes from the model. A plain TabEntryModel is the common case;
         // a sample with its own document class supplies it through IBoundTitle.
         const std::wstring title = TitleFor(i);
+        // Jmark bolds the open document's title; the weight is part of the skin, not
+        // of the model, so it is decided here.
+        const int weight = (skin == 2 && active) ? WeightSemiBold : WeightNormal;
         bool dirty = false;
         bool closable = true;
         if (auto entry = std::dynamic_pointer_cast<TabEntryModel>(ItemAt(i))) {
@@ -3576,9 +4386,9 @@ void TabView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
         }
         float textX = tab.x + kTabPadding;
         if (text) {
-            const Size m = text->Measure(title, 13.0f, WeightNormal);
+            const Size m = text->Measure(title, 13.0f, weight);
             ctx.DrawText(title, Rect{textX, tab.y, m.w, tab.h},
-                         active ? textPrimary : textSecondary, 13.0f, WeightNormal, TextAlign::Left);
+                         active ? textPrimary : textSecondary, 13.0f, weight, TextAlign::Left);
             textX += m.w + 6.0f;
         }
 
@@ -3588,26 +4398,55 @@ void TabView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
             // A circle drawn as a fully rounded rect -- no ellipse primitive yet.
             const Rect dot{textX, tab.y + (tab.h - kDirtyDot) * 0.5f, kDirtyDot, kDirtyDot};
             ctx.FillRoundRect(dot, kDirtyDot * 0.5f, accent);
-        } else if (closable) {
+        } else if (closable && (skin != 2 || active || hot)) {
+            // Obsidian only offers the × while the tab is active or under the pointer,
+            // which is how a strip of many tabs stays readable.
             const Rect close = CloseButtonBounds(i);
-            // Two strokes rather than a glyph: no icon font needed.
-            const Color xColor = textSecondary;
-            ctx.DrawText(L"\u00d7", close, xColor, 15.0f, WeightNormal, TextAlign::Center);
+            if (skin == 2) {
+                // Two strokes rather than a 15 DIP glyph: the glyph was visibly heavier
+                // than the 1px outline it sits inside.
+                const float cx = close.x + close.w * 0.5f;
+                const float cy = close.y + close.h * 0.5f;
+                const Color ink = active ? textPrimary : textSecondary;
+                ctx.DrawLine(Point{cx - 4.0f, cy - 4.0f}, Point{cx + 4.0f, cy + 4.0f}, ink, 1.2f);
+                ctx.DrawLine(Point{cx + 4.0f, cy - 4.0f}, Point{cx - 4.0f, cy + 4.0f}, ink, 1.2f);
+            } else {
+                ctx.DrawText(L"\u00d7", close, textSecondary, 15.0f, WeightNormal,
+                             TextAlign::Center);
+            }
         }
+    };
+
+    // The active tab paints LAST: in the Obsidian skin its fillets reach outside its
+    // own cell, and a neighbour drawn afterwards would cut them off with its hover
+    // fill. Inactive tabs never overlap, so their order does not matter.
+    for (size_t i = 0; i < tabWidths_.size(); ++i) {
+        if (static_cast<int>(i) != selectedIndex_) paintTab(i);
     }
+    if (selectedIndex_ >= 0 && static_cast<size_t>(selectedIndex_) < tabWidths_.size())
+        paintTab(static_cast<size_t>(selectedIndex_));
 
     // The + button, so "add a tab" is discoverable rather than only a menu item.
     const Rect add = AddButtonBounds();
     if (add.x + add.w <= bounds_.x + bounds_.w) {
-        ctx.FillRoundRect(add, 4.0f, palette.colors[static_cast<int>(Token::ControlFill)]);
-        ctx.DrawText(L"+", add, textPrimary, 16.0f, WeightNormal, TextAlign::Center);
+        if (skin == 2) {
+            if (hoverAdd_) ctx.FillRoundRect(add, 5.0f, controlHover);
+            const float cx = add.x + add.w * 0.5f;
+            const float cy = add.y + add.h * 0.5f;
+            ctx.DrawLine(Point{cx - 5.0f, cy}, Point{cx + 5.0f, cy}, textPrimary, 1.3f);
+            ctx.DrawLine(Point{cx, cy - 5.0f}, Point{cx, cy + 5.0f}, textPrimary, 1.3f);
+        } else {
+            ctx.FillRoundRect(add, 4.0f, controlFill);
+            ctx.DrawText(L"+", add, textPrimary, 16.0f, WeightNormal, TextAlign::Center);
+        }
     }
     ctx.PopClip();
 
-    // Content background, so an empty tab still reads as a panel.
+    // Content background, so an empty tab still reads as a panel. Obsidian merges the
+    // active tab into the page, so its content sits on the page colour instead.
     if (contentTop_ > 0 && bounds_.y + bounds_.h > contentTop_) {
         ctx.FillRect(Rect{bounds_.x, contentTop_, bounds_.w, bounds_.y + bounds_.h - contentTop_},
-                     palette.colors[static_cast<int>(Token::CardBackground)]);
+                     skin == 2 ? pageBg : cardBg);
     }
 }
 
@@ -3673,6 +4512,36 @@ void TabView::OnPointerUp(const Point& local) {
             return;
         }
     }
+}
+
+void TabView::OnPointerMove(const Point& local) {
+    // Same geometry as the press path (TabBounds/AddButtonBounds), so the surface the
+    // pointer highlights is the surface it will activate.
+    int hover = -1;
+    bool hoverAdd = false;
+    if (local.y >= bounds_.y && local.y < bounds_.y + kTabHeight) {
+        if (AddButtonBounds().Contains(local)) {
+            hoverAdd = true;
+        } else {
+            for (size_t i = 0; i < tabWidths_.size(); ++i) {
+                if (TabBounds(i).Contains(local)) {
+                    hover = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+    }
+    if (hover == hoverTab_ && hoverAdd == hoverAdd_) return;
+    hoverTab_ = hover;
+    hoverAdd_ = hoverAdd;
+    Invalidate(AffectsRender);
+}
+
+void TabView::OnPointerLeave() {
+    if (hoverTab_ < 0 && !hoverAdd_) return;
+    hoverTab_ = -1;
+    hoverAdd_ = false;
+    Invalidate(AffectsRender);
 }
 
 void TabView::OnPointerDown(const Point& local) {
@@ -3777,7 +4646,7 @@ Size MenuBar::Measure(const Size& available) {
     for (float tw : titleWidths_) w += tw;
     desired_ = Size{available.w > 0 ? available.w : w, h + margin.V()};
     ApplySizeConstraints();
-    for (auto& c : children_) c->Measure(Size{0, h});
+    for (auto& c : children_) c->MeasureCached(Size{0, h});
     return desired_;
 }
 
@@ -3791,7 +4660,7 @@ void MenuBar::Arrange(const Rect& finalRect) {
         // The bar's children are not drawn; they own the item models and are given
         // the title's rect so a templated item can use it later.
         const float w = i < titleWidths_.size() ? titleWidths_[i] : 0.0f;
-        children_[i]->Arrange(Rect{x, y, w, h});
+        children_[i]->ArrangeCached(Rect{x, y, w, h});
         x += w;
     }
 }
@@ -4156,7 +5025,7 @@ Size CommandBar::Measure(const Size& available) {
     const float availW = std::max(0.0f, available.w - margin.H() - pad.H());
 
     const std::vector<WidgetPtr> buttons = Buttons();
-    for (const auto& b : buttons) b->Measure(Size{kAppBarIconOnly, h});
+    for (const auto& b : buttons) b->MeasureCached(Size{kAppBarIconOnly, h});
     UpdateLayoutOfButtons();
 
     // Overflow: reserve room for the "..." button and collapse trailing buttons
@@ -4193,11 +5062,11 @@ void CommandBar::Arrange(const Rect& finalRect) {
         if (i >= visible) {
             // Hidden behind the overflow button: arranged to nothing so it cannot
             // steal a click or paint over the bar.
-            children_[i]->Arrange(Rect{0, 0, 0, 0});
+            children_[i]->ArrangeCached(Rect{0, 0, 0, 0});
             continue;
         }
         const float w = i < widths_.size() ? widths_[i] : 0.0f;
-        children_[i]->Arrange(Rect{x, y, w, h});
+        children_[i]->ArrangeCached(Rect{x, y, w, h});
         x += w;
     }
 }
@@ -5661,6 +6530,134 @@ void Slider::Step(int direction) {
 }
 
 // ---------------------------------------------------------------------------
+// Splitter
+// ---------------------------------------------------------------------------
+Size Splitter::Measure(const Size& available) {
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    // A divider is chrome, not content: it is exactly as thick as it was told to
+    // be on the split axis and takes the parent's extent on the other one (an Auto
+    // Grid track sizes to this width, which is the whole point).
+    const float thickness = std::max(1.0f, Get<float>(SlotOf("Thickness")));
+    const bool horizontal = Get<int>(SlotOf("Orientation")) == 0;
+    desired_ = horizontal ? Size{thickness + margin.H(), margin.V()}
+                          : Size{margin.H(), thickness + margin.V()};
+    (void)available;
+    ApplySizeConstraints();
+    return desired_;
+}
+
+void Splitter::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
+    ++PaintCount;
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const Rect box{bounds_.x + margin.l, bounds_.y + margin.t,
+                   std::max(0.0f, bounds_.w - margin.H()),
+                   std::max(0.0f, bounds_.h - margin.V())};
+    if (box.w <= 0 || box.h <= 0) return;
+
+    Color fill = Get<Color>(SlotOf("Brush"));
+    if (fill.token == Token::None && fill.a <= 0.0f) {
+        // No brush declared: the divider still needs to be visible, and the palette's
+        // border colour is exactly the "a line between two surfaces" colour.
+        fill = Color{0, 0, 0, 1, Token::CardBorder};
+    }
+    if (Hovered() || dragging_) fill = Get<Color>(SlotOf("HoverBrush"));
+    ctx.FillRect(box, ResolveColor(fill, palette));
+
+    // A grip in the middle is what makes the strip read as draggable rather than
+    // as a border between two panels. Drawn as three short segments because
+    // PaintCtx has no path language.
+    const Color grip = ResolveColor(Color{0, 0, 0, 1, Token::TextSecondary}, palette);
+    const bool horizontal = Get<int>(SlotOf("Orientation")) == 0;
+    const float cx = box.x + box.w * 0.5f;
+    const float cy = box.y + box.h * 0.5f;
+    for (int i = -1; i <= 1; ++i) {
+        if (horizontal) {
+            ctx.DrawLine(Point{cx - 1.0f, cy + i * 5.0f - 4.0f},
+                         Point{cx + 1.0f, cy + i * 5.0f - 4.0f}, grip, 1.0f);
+        } else {
+            ctx.DrawLine(Point{cx + i * 5.0f - 4.0f, cy - 1.0f},
+                         Point{cx + i * 5.0f - 4.0f, cy + 1.0f}, grip, 1.0f);
+        }
+    }
+}
+
+Widget* Splitter::HitTest(const Point& p) {
+    if (!IsVisible()) return nullptr;
+    const Point local{p.x - PaintOffset().x, p.y - PaintOffset().y};
+    return bounds_.Contains(local) ? this : nullptr;
+}
+
+void Splitter::OnPointerDown(const Point& local) {
+    if (!Get<bool>(SlotOf("IsEnabled"))) return;
+    dragging_ = true;
+    SetPressed(true);
+    // Window space, deliberately: the divider moves with the layout the drag
+    // causes, so a delta measured against its own (moving) bounds would stall.
+    grabWindow_ = (Get<int>(SlotOf("Orientation")) == 0 ? bounds_.x : bounds_.y) +
+                  (Get<int>(SlotOf("Orientation")) == 0 ? local.x : local.y);
+    grabValue_ = Get<float>(SlotOf("Value"));
+    Invalidate(AffectsRender);
+}
+
+void Splitter::SetFromWindow(float windowAlong) {
+    float value = grabValue_ + (windowAlong - grabWindow_);
+    const float minimum = Get<float>(SlotOf("Minimum"));
+    const float maximum = Get<float>(SlotOf("Maximum"));
+    value = std::max(value, minimum);
+    if (maximum > minimum) value = std::min(value, maximum);
+    // fromBinding = true: this is the user moving the divider, so a TwoWay binding
+    // must push it outward rather than echo it back (see Slider::SetFromX).
+    SetSlotValue(SlotOf("Value"), Value::Number(value), true);
+}
+
+void Splitter::OnPointerMove(const Point& local) {
+    if (!dragging_) return;
+    SetFromWindow((Get<int>(SlotOf("Orientation")) == 0 ? bounds_.x : bounds_.y) +
+                  (Get<int>(SlotOf("Orientation")) == 0 ? local.x : local.y));
+}
+
+void Splitter::OnPointerUp(const Point& local) {
+    if (dragging_) OnPointerMove(local);
+    dragging_ = false;
+    SetPressed(false);
+    Invalidate(AffectsRender);
+}
+
+void Splitter::OnPointerEnter() {
+    SetHovered(true);
+    Invalidate(AffectsRender);
+}
+
+void Splitter::OnPointerLeave() {
+    SetHovered(false);
+    Invalidate(AffectsRender);
+}
+
+bool Splitter::OnKeyDown(int vk) {
+    if (!Get<bool>(SlotOf("IsEnabled"))) return false;
+    const bool horizontal = Get<int>(SlotOf("Orientation")) == 0;
+    const int step = std::max(1, static_cast<int>(Get<float>(SlotOf("StepFrequency"))));
+    int delta = 0;
+    if (vk == (horizontal ? KeyLeft : KeyUp)) delta = -step;
+    else if (vk == (horizontal ? KeyRight : KeyDown)) delta = step;
+    else if (vk == KeyHome) {
+        SetSlotValue(SlotOf("Value"), Value::Number(Get<float>(SlotOf("Minimum"))), true);
+        return true;
+    } else if (vk == KeyEnd) {
+        const float maximum = Get<float>(SlotOf("Maximum"));
+        if (maximum > Get<float>(SlotOf("Minimum"))) {
+            SetSlotValue(SlotOf("Value"), Value::Number(maximum), true);
+            return true;
+        }
+        return false;
+    } else {
+        return Widget::OnKeyDown(vk);
+    }
+    SetSlotValue(SlotOf("Value"), Value::Number(Get<float>(SlotOf("Value")) + delta), true);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 // RepeatButton
 // ---------------------------------------------------------------------------
 Size RepeatButton::Measure(const Size& available) {
@@ -5924,7 +6921,7 @@ size_t RelativePanel::IndexOfName(const std::string& name) const {
 
 Size RelativePanel::MeasureChild(size_t index, const Size& available) {
     if (index >= children_.size() || !children_[index]) return Size{0, 0};
-    return children_[index]->Measure(available);
+    return children_[index]->MeasureCached(available);
 }
 
 Size RelativePanel::Measure(const Size& available) {
@@ -6041,7 +7038,7 @@ void RelativePanel::Arrange(const Rect& finalRect) {
     for (size_t i = 0; i < children_.size(); ++i) {
         const Rect r = PlaceChild(i, 0);
         if (!children_[i]) continue;
-        children_[i]->Arrange(Rect{content.x + r.x, content.y + r.y, r.w, r.h});
+        children_[i]->ArrangeCached(Rect{content.x + r.x, content.y + r.y, r.w, r.h});
     }
 }
 

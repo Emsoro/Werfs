@@ -1264,6 +1264,169 @@ TEST("layout: horizontal stack") {
     CHECK_NEAR(root->Children()[1]->Bounds().x, 14.0f, 0.01);
 }
 
+TEST("layout: unchanged tree is not measured again, invalidated one is") {
+    // The host calls ForceLayout from every WM_PAINT, so "measure again when nothing
+    // changed" is the difference between an idle frame costing O(1) and costing the
+    // whole tree. The counter is the assertion: a cached pass must not reach the child.
+    struct Counting final : Widget {
+        void OnPaint(PaintCtx&, const ThemePalette&) override {}
+        Size Measure(const Size&) override {
+            ++measures;
+            desired_ = Size{10, 10};
+            return desired_;
+        }
+        int measures = 0;
+    };
+    auto panel = std::make_shared<StackPanel>();
+    panel->BindType(TypeRegistry::Instance().Find("wui/StackPanel"));
+    auto child = std::make_shared<Counting>();
+    child->BindType(TypeRegistry::Instance().Find("wui/TextBlock"));
+    panel->AddChild(child);
+
+    panel->ForceLayout(Size{100, 100});
+    const int afterFirst = child->measures;
+    CHECK(afterFirst > 0);
+
+    // Same constraint, nothing measure-affecting since: the child keeps its desired size.
+    panel->ForceLayout(Size{100, 100});
+    CHECK_EQ(child->measures, afterFirst);
+
+    // A measure-affecting invalidation has to reach it again.
+    child->Invalidate(AffectsMeasure);
+    panel->ForceLayout(Size{100, 100});
+    CHECK(child->measures > afterFirst);
+}
+
+TEST("layout: idle frame arranges nothing, a change re-arranges only its path") {
+    // Measure caching alone still left a full Arrange walk on every frame: every node
+    // returned O(1) from Measure, and then the tree was positioned from the root down
+    // regardless. The sibling's counter is the assertion -- re-arranging the changed
+    // row must not touch a row whose slot did not move.
+    struct Counting final : Widget {
+        void OnPaint(PaintCtx&, const ThemePalette&) override {}
+        Size Measure(const Size&) override {
+            ++measures;
+            desired_ = Size{10, 10};
+            return desired_;
+        }
+        void Arrange(const Rect& r) override {
+            ++arranges;
+            Widget::Arrange(r);
+        }
+        int measures = 0;
+        int arranges = 0;
+    };
+    auto panel = std::make_shared<StackPanel>();
+    panel->BindType(TypeRegistry::Instance().Find("wui/StackPanel"));
+    auto first = std::make_shared<Counting>();
+    first->BindType(TypeRegistry::Instance().Find("wui/TextBlock"));
+    auto second = std::make_shared<Counting>();
+    second->BindType(TypeRegistry::Instance().Find("wui/TextBlock"));
+    panel->AddChild(first);
+    panel->AddChild(second);
+
+    panel->ForceLayout(Size{100, 100});
+    CHECK_EQ(first->arranges, 1);
+    CHECK_EQ(second->arranges, 1);
+
+    // Nothing measure-affecting, same constraint: no Arrange at all.
+    panel->ForceLayout(Size{100, 100});
+    CHECK_EQ(first->arranges, 1);
+    CHECK_EQ(second->arranges, 1);
+    CHECK(Widget::ArrangeCount > 0);
+
+    // Invalidating one child re-arranges it and its ancestors, not its sibling: the
+    // sibling's rectangle is unchanged, so its cached pass still holds.
+    first->Invalidate(AffectsMeasure);
+    panel->ForceLayout(Size{100, 100});
+    CHECK_EQ(first->arranges, 2);
+    CHECK_EQ(second->arranges, 1);
+
+    // A resize moves every slot, so every row is arranged again.
+    panel->ForceLayout(Size{140, 100});
+    CHECK_EQ(first->arranges, 3);
+    CHECK_EQ(second->arranges, 2);
+}
+
+TEST("virtualizer: prefix offsets, index lookup and window overscan") {
+    // The index is what makes a variable-height list O(log n) instead of O(n): every
+    // question below is answered without touching the model.
+    struct Extents final : IItemExtentProvider {
+        float ItemExtent(size_t index) const override { return index % 2 == 0 ? 10.0f : 30.0f; }
+    };
+    Virtualizer v;
+    v.Reset(10, Extents{}, 20.0f);
+    CHECK_EQ(v.Count(), size_t(10));
+    CHECK_NEAR(v.OffsetOf(0), 0.0f, 0.001);
+    CHECK_NEAR(v.OffsetOf(1), 10.0f, 0.001);
+    CHECK_NEAR(v.OffsetOf(2), 40.0f, 0.001);
+    CHECK_NEAR(v.Extent(1), 30.0f, 0.001);
+    CHECK_NEAR(v.ContentExtent(), 200.0f, 0.001);
+
+    CHECK_EQ(v.IndexAt(0.0f), size_t(0));
+    CHECK_EQ(v.IndexAt(15.0f), size_t(1));   // 10..40 is item 1
+    CHECK_EQ(v.IndexAt(40.0f), size_t(2));   // a row boundary belongs to the next row
+    CHECK_EQ(v.IndexAt(1000.0f), size_t(10)); // past the end, not "clamped to the last"
+
+    const ItemWindow window = v.Compute(40.0f, 60.0f);
+    CHECK_EQ(window.first, size_t(2));
+    CHECK_EQ(window.last, size_t(6)); // item 5 spans 90..120, so it is partly visible
+    CHECK_NEAR(window.start, 40.0f, 0.001);
+    CHECK_NEAR(window.end, v.OffsetOf(6), 0.001);
+
+    // Overscan keeps a row that is about to come back, and never walks past the ends.
+    const ItemWindow grown = v.Compute(40.0f, 60.0f, 30.0f);
+    CHECK(grown.first < window.first);
+    CHECK(grown.last >= window.last);
+    CHECK_EQ(v.Compute(0.0f, 60.0f, 30.0f).first, size_t(0));
+
+    CHECK_NEAR(v.MaxOffset(80.0f), 120.0f, 0.001);
+    CHECK_NEAR(v.ClampOffset(-5.0f, 80.0f), 0.0f, 0.001);
+    CHECK_NEAR(v.ClampOffset(500.0f, 80.0f), 120.0f, 0.001);
+
+    // One extent changing shifts everything after it, which is what a row edit needs.
+    v.SetExtent(0, 50.0f);
+    CHECK_NEAR(v.OffsetOf(1), 50.0f, 0.001);
+    CHECK_NEAR(v.ContentExtent(), 240.0f, 0.001);
+}
+
+TEST("virtual: scrolled-out rows are recycled, not re-instantiated") {
+    // Instantiating the row template is the expensive half of realizing a row. With a
+    // pool, a scroll re-points the widgets that left the window instead of building a
+    // fresh subtree per row per frame -- the assertion is identity, not a count.
+    VirtualListFixture f(1000, " Height=\"300\" ItemHeight=\"20\"");
+    CHECK(f.lb != nullptr);
+    if (!f.lb) return;
+    f.Layout(800);
+
+    std::vector<const Widget*> before;
+    const size_t firstBefore = f.lb->RealizedFirst();
+    const size_t countBefore = f.lb->RealizedCount();
+    CHECK(countBefore > 0);
+    for (size_t i = 0; i < countBefore; ++i) before.push_back(f.lb->ItemWidgetAt(firstBefore + i));
+    CHECK_EQ(before.size(), countBefore);
+
+    // 400px in: the window no longer overlaps the old one, so every realized row has
+    // to come from somewhere. It comes from the pool.
+    f.lb->ScrollTo(400);
+    f.Layout(800);
+    CHECK(f.lb->RealizedFirst() != firstBefore);
+
+    size_t reused = 0;
+    const size_t firstAfter = f.lb->RealizedFirst();
+    for (size_t i = 0; i < f.lb->RealizedCount(); ++i) {
+        const Widget* w = f.lb->ItemWidgetAt(firstAfter + i);
+        if (std::find(before.begin(), before.end(), w) != before.end()) ++reused;
+    }
+    // Effectively every row comes from the pool. "Effectively" because the window at
+    // offset 0 is one row shorter -- the top overscan is clipped by the start -- so
+    // scrolling into the middle realizes one row more than the pool holds.
+    CHECK(reused + 2 >= f.lb->RealizedCount());
+    CHECK(reused > 0);
+    // And the recycled rows show the items they now represent, not the old ones.
+    CHECK(f.RowText(firstAfter) == L"Item " + std::to_wstring(firstAfter));
+}
+
 TEST("layout: StackPanel paints a Background when given one") {
     InstallText();
     DiagnosticBag bag;

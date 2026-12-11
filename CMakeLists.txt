@@ -76,7 +76,13 @@ target_link_libraries(wui_framework PUBLIC lunasvg d2d1 dwrite windowscodecs ole
 target_compile_definitions(wui_framework PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
 
 # Optional D2D backend. Separate so headless tools need no GPU stack.
-add_library(wui_render_d2d STATIC framework/src/render/D2DRender.cpp)
+# wui::AppWindow lives here rather than in wui_framework because it needs a real
+# render target (HwndPaintContext + DWriteTextService are defined in this file's
+# sibling), and a headless tool must not drag the GPU stack in to get a window it
+# will never create.
+add_library(wui_render_d2d STATIC
+    framework/src/render/D2DRender.cpp
+    framework/src/platform/AppWindowWin32.cpp)
 target_link_libraries(wui_render_d2d PUBLIC wui_framework d2d1 dwrite windowscodecs ole32)
 
 
@@ -102,7 +108,9 @@ set(SAMPLE_INCLUDES
     ${CMAKE_CURRENT_SOURCE_DIR}/samples/charts
     ${CMAKE_CURRENT_SOURCE_DIR}/samples/charts/resources
     ${CMAKE_CURRENT_SOURCE_DIR}/samples/animation
-    ${CMAKE_CURRENT_SOURCE_DIR}/samples/animation/resources)
+    ${CMAKE_CURRENT_SOURCE_DIR}/samples/animation/resources
+    ${CMAKE_CURRENT_SOURCE_DIR}/samples/showcase
+    ${CMAKE_CURRENT_SOURCE_DIR}/samples/showcase/resources)
 
 # One function so adding a sample stays a single call.
 function(add_sample NAME)
@@ -111,8 +119,8 @@ function(add_sample NAME)
     add_custom_command(
         OUTPUT ${res}
         COMMAND rc /nologo /fo${res}
-                /dWUI_VERSION_MAJOR=0 /dWUI_VERSION_MINOR=14
-                /dWUI_VERSION_PATCH=4 /dWUI_VERSION_BUILD=0
+                /dWUI_VERSION_MAJOR=0 /dWUI_VERSION_MINOR=22
+                /dWUI_VERSION_PATCH=0 /dWUI_VERSION_BUILD=0
                 ${dir}/resources/app.rc
         DEPENDS ${dir}/resources/app.rc
         COMMENT "Compiling ${NAME} resources"
@@ -125,7 +133,8 @@ function(add_sample NAME)
         ${SAMPLE_SHARED_DIR}/SampleHost.cpp
         ${res})
     target_include_directories(waml_${NAME} PRIVATE ${dir} ${dir}/resources ${SAMPLE_SHARED_DIR})
-    target_link_libraries(waml_${NAME} PRIVATE wui_render_d2d)
+    # dwmapi: the shared host asks DWM for a rounded corner on a borderless window.
+    target_link_libraries(waml_${NAME} PRIVATE wui_render_d2d dwmapi)
 endfunction()
 
 add_sample(basic)
@@ -136,6 +145,7 @@ add_sample(usercontrol)
 add_sample(editor)
 add_sample(charts)
 add_sample(animation)
+add_sample(showcase)
 
 # ---------------------------------------------------------------------------
 # Framework harnesses. These read sample markup and ViewModels, so they carry

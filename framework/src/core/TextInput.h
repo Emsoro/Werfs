@@ -82,4 +82,50 @@ public:
 ITextInputService* CreateWin32TextInputService(void* hwnd);
 IClipboardService* CreateWin32ClipboardService();
 
+// ---------------------------------------------------------------------------
+// IME message pipeline: WM_IME_* end to end.
+//
+// Windows delivers one composition as four separate messages, and three details are
+// what make them work -- all three are easy to lose when this code is copied into a
+// host, which is exactly what happened to the first downstream consumer of Werfs:
+//   * the candidate window must be placed BEFORE the first composition, because most
+//     IMEs only reposition on later updates (otherwise the list appears in a corner);
+//   * a result string and a preview can arrive in the SAME message, and the result
+//     must win;
+//   * everything sent back to the IME (ImmSet*) is answered SYNCHRONOUSLY from inside
+//     the call, so a handler that re-enters itself has to be refused -- Microsoft
+//     Pinyin recursed until the stack overflowed.
+//
+// The host owns the window and routes four messages; this object owns the state
+// machine. Widget-side composition calls (SetComposition / CommitComposition /
+// CancelComposition / ImeCaret) are unchanged.
+// ---------------------------------------------------------------------------
+
+// What the pipeline needs back from its host.
+class IImeHost {
+public:
+    virtual ~IImeHost() = default;
+    // The widget that currently owns keyboard focus, or null. Returned as a shared
+    // pointer: a composition handler can make the focused widget destroy itself, so the
+    // pipeline has to hold it for the length of the message.
+    virtual std::shared_ptr<Widget> ImeFocus() = 0;
+};
+
+class ImePipeline {
+public:
+    virtual ~ImePipeline() = default;
+    // WM_IME_STARTCOMPOSITION.
+    virtual void Start() = 0;
+    // WM_IME_COMPOSITION; `flags` is the message's lParam (GCS_RESULTSTR / GCS_COMPSTR).
+    virtual void Compose(unsigned long long flags) = 0;
+    // WM_IME_ENDCOMPOSITION: drop a preview that was never committed.
+    virtual void End() = 0;
+    // WM_IME_NOTIFY; `notification` is the message's wParam (IMN_*).
+    virtual void Notify(unsigned notification) = 0;
+};
+
+// `hwnd` is opaque here for the same reason CreateWin32TextInputService takes void*.
+// Passing a null host is a programming error, not a supported mode.
+std::unique_ptr<ImePipeline> CreateWin32ImePipeline(void* hwnd, IImeHost* host);
+
 } // namespace wui

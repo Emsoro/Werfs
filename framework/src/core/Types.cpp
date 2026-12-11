@@ -175,6 +175,41 @@ void TypeRegistry::RegisterBuiltins() {
         add(t);
     }
     {
+        // Read-only rich text: a paragraph of styled spans. The runs are child
+        // elements (see wui/Run), because that is how every other WAML control takes
+        // structured content -- an inline mini-markup would be a second language to
+        // learn, escape and get wrong inside attribute values.
+        auto t = std::make_shared<TypeInfo>("wui/RichText", ContentModel::ManyChildren,
+                                            []() -> WidgetPtr { return std::make_shared<RichText>(); });
+        AddLayoutProps(*t);
+        // Defaults the runs inherit when they say nothing themselves.
+        t->Prop("FontSize", VType::Number, Value::Number(14), AffectsMeasure);
+        t->Prop("FontFamily", VType::Text, Value::Text(L""), AffectsMeasure);
+        t->Prop("Padding", VType::Thickness, Value::MakeThickness(Thickness{}), AffectsMeasure);
+        add(t);
+    }
+    {
+        auto t = std::make_shared<TypeInfo>("wui/Run", ContentModel::TextContent,
+                                            []() -> WidgetPtr { return std::make_shared<Run>(); });
+        t->SetContentProperty("Text");
+        AddLayoutProps(*t);
+        t->Prop("Text", VType::Text, Value::Text(L""), AffectsMeasure);
+        // 0 means "as large as the paragraph". A default of 14 would silently make
+        // every run of an 18pt paragraph 14pt.
+        t->Prop("FontSize", VType::Number, Value::Number(0), AffectsMeasure);
+        // Empty means "the paragraph's family" (see RichText::BuildLayout).
+        t->Prop("FontFamily", VType::Text, Value::Text(L""), AffectsMeasure);
+        t->EnumProp("FontWeight", {"Normal", "Medium", "SemiBold", "Bold"}, WeightNormal,
+                    AffectsMeasure);
+        t->Prop("Foreground", VType::Color, Value::MakeColor(Color{0, 0, 0, 1, Token::TextPrimary}),
+                AffectsRender, BindingMode::OneWay, true, true);
+        // Inline code: monospace plus a tinted box. A separate flag rather than
+        // "FontFamily=Consolas and hope", because the box is what makes a token read
+        // as code when the prose around it is already monospace.
+        t->Prop("IsCode", VType::Bool, Value::Bool(false), AffectsMeasure | AffectsRender);
+        add(t);
+    }
+    {
         auto t = std::make_shared<TypeInfo>("wui/Border", ContentModel::SingleChild,
                                             []() -> WidgetPtr { return std::make_shared<Border>(); });
         t->SetContentProperty("Child");
@@ -326,6 +361,12 @@ void TypeRegistry::RegisterBuiltins() {
         t->Prop("Background", VType::Color, Value::MakeColor(Color{0, 0, 0, 0, Token::None}),
                 AffectsRender, BindingMode::OneWay, true, true);
         t->Prop("Padding", VType::Thickness, Value::MakeThickness(Thickness{}), AffectsMeasure);
+        // Skin of the strip. A look is geometry plus "which surface is filled", not a
+        // pile of colour slots every page would have to restate, so it is one enum.
+        //   0 Card      filled tab + accent underline (the original look)
+        //   1 Segmented pill row; the active pill is the raised surface
+        //   2 Obsidian  flat strip, the active tab merges into the content below
+        t->EnumProp("TabStyle", {"Card", "Segmented", "Obsidian"}, 0, AffectsRender);
         add(t);
     }
     {
@@ -373,6 +414,26 @@ void TypeRegistry::RegisterBuiltins() {
         // Content width actually granted by layout. A page can use it to measure
         // text before deciding a row height, instead of guessing from window size.
         t->Prop("ViewportWidth", VType::Number, Value::Number(0), AffectsRender,
+                BindingMode::TwoWay);
+        add(t);
+    }
+    {
+        auto t = std::make_shared<TypeInfo>("wui/VariableList", ContentModel::None,
+                                            []() -> WidgetPtr { return std::make_shared<VariableList>(); });
+        AddLayoutProps(*t);
+        t->Prop("ItemsSource", VType::Ref, Value::Null(), AffectsMeasure | AffectsRender,
+                BindingMode::OneWay);
+        t->Prop("ItemTemplate", VType::Ref, Value::Null(), AffectsMeasure | AffectsRender);
+        // Transparent by default, like ListBox: the surrounding Border supplies the
+        // surface, so the page's own theming is not painted over.
+        t->Prop("Background", VType::Color, Value::MakeColor(Color{0, 0, 0, 0, Token::None}),
+                AffectsRender, BindingMode::OneWay, true, true);
+        // Fallback pitch for items that do not declare their own RowHeight.
+        t->Prop("ItemHeight", VType::Number, Value::Number(26), AffectsMeasure);
+        t->Prop("Padding", VType::Thickness, Value::MakeThickness(Thickness{}), AffectsMeasure);
+        t->Prop("SelectedIndex", VType::Number, Value::Number(-1), AffectsRender,
+                BindingMode::TwoWay);
+        t->Prop("SelectedItem", VType::Ref, Value::Null(), AffectsRender,
                 BindingMode::TwoWay);
         add(t);
     }
@@ -846,6 +907,29 @@ void TypeRegistry::RegisterBuiltins() {
         t->Prop("StepFrequency", VType::Number, Value::Number(0), AffectsRender);
         // SmallChange is the keyboard arrow step; StepFrequency remains the snapping grid.
         t->Prop("SmallChange", VType::Number, Value::Number(0), AffectsRender);
+        t->Prop("IsEnabled", VType::Bool, Value::Bool(true), AffectsRender);
+        add(t);
+    }
+    {
+        auto t = std::make_shared<TypeInfo>("wui/Splitter", ContentModel::None,
+                                            []() -> WidgetPtr { return std::make_shared<Splitter>(); });
+        AddLayoutProps(*t);
+        // Horizontal means "the panes are side by side", so the divider itself is a
+        // vertical strip. Value is the extent of the pane BEFORE the divider, TwoWay
+        // because dragging IS the user setting it.
+        t->EnumProp("Orientation", {"Horizontal", "Vertical"}, 0, AffectsMeasure);
+        t->Prop("Value", VType::Number, Value::Number(200), AffectsMeasure,
+                BindingMode::TwoWay);
+        t->Prop("Minimum", VType::Number, Value::Number(0), AffectsMeasure);
+        // 0 means "no upper bound": the page's layout clamps it in practice, and a
+        // number invented here would fight a resizable window.
+        t->Prop("Maximum", VType::Number, Value::Number(0), AffectsMeasure);
+        t->Prop("StepFrequency", VType::Number, Value::Number(8), AffectsMeasure);
+        t->Prop("Thickness", VType::Number, Value::Number(6), AffectsMeasure);
+        t->Prop("Brush", VType::Color, Value::MakeColor(Color{0, 0, 0, 0, Token::None}),
+                AffectsRender, BindingMode::OneWay, true, true);
+        t->Prop("HoverBrush", VType::Color, Value::MakeColor(Color{0, 0, 0, 1, Token::Selection}),
+                AffectsRender, BindingMode::OneWay, true, true);
         t->Prop("IsEnabled", VType::Bool, Value::Bool(true), AffectsRender);
         add(t);
     }

@@ -292,9 +292,17 @@ Widget* Widget::Root() {
 }
 
 void Widget::SetDirtyUpwards(uint32_t flags) {
+    // The epoch is bumped ONCE per invalidation, and the same stamp is written to every
+    // widget on the path to the root. Comparing "measured at" against "dirtied at" is
+    // what lets a container skip a child whose subtree nothing touched, while still
+    // re-measuring every ancestor of the widget that did change.
+    const uint64_t stamp = (flags & AffectsMeasure) ? ++LayoutEpoch : LayoutEpoch;
     Widget* w = this;
     while (w != nullptr) {
-        if (flags & AffectsMeasure) w->layoutDirty_ = true;
+        if (flags & AffectsMeasure) {
+            w->layoutDirty_ = true;
+            w->dirtiedAt_ = stamp;
+        }
         if (flags & AffectsRender) w->paintDirty_ = true;
         w = w->parent_;
     }
@@ -302,9 +310,46 @@ void Widget::SetDirtyUpwards(uint32_t flags) {
 
 void Widget::Invalidate(uint32_t flags) { SetDirtyUpwards(flags); }
 
+Size Widget::MeasureCached(const Size& available) {
+    const bool clean = LayoutCacheUsable() && measuredAt_ != 0 && measuredAt_ >= dirtiedAt_ &&
+                       available.w == measuredWidth_ && available.h == measuredHeight_;
+    if (clean) return desired_;
+    const Size measured = Measure(available);
+    measuredAt_ = LayoutEpoch;
+    measuredWidth_ = available.w;
+    measuredHeight_ = available.h;
+    return measured;
+}
+
+void Widget::ArrangeCached(const Rect& finalRect) {
+    const bool clean = arranged_ && arrangedAt_ >= dirtiedAt_ &&
+                       finalRect.x == arrangedRect_.x && finalRect.y == arrangedRect_.y &&
+                       finalRect.w == arrangedRect_.w && finalRect.h == arrangedRect_.h;
+    if (clean) return;
+    ++ArrangeCount;
+    Arrange(finalRect);
+    arranged_ = true;
+    arrangedAt_ = LayoutEpoch;
+    arrangedRect_ = finalRect;
+}
+
 void Widget::ForceLayout(const Size& available) {
-    Measure(available);
-    Arrange(Rect{0, 0, available.w, available.h});
+    // The host calls this from every WM_PAINT. When nothing measure-affecting has
+    // happened since the last pass and the size is the same, the tree is already laid
+    // out: this used to be a full Measure+Arrange of every widget, on every frame,
+    // including frames produced purely by an animation that only paints.
+    const bool clean = LayoutCacheUsable() && measuredAt_ != 0 && measuredAt_ >= dirtiedAt_ &&
+                       available.w == measuredWidth_ && available.h == measuredHeight_;
+    if (!clean) {
+        Measure(available);
+        measuredAt_ = LayoutEpoch;
+        measuredWidth_ = available.w;
+        measuredHeight_ = available.h;
+    }
+    // Arrange has its own cache: a measure-affecting change has to re-arrange, but a
+    // frame that only painted must not walk the tree again. ArrangeCached decides
+    // from the epoch and the rectangle, so the two paths do not need to be told apart.
+    ArrangeCached(Rect{0, 0, available.w, available.h});
     ClearDirty();
 }
 
@@ -319,7 +364,7 @@ Size Widget::Measure(const Size& available) {
     float maxW = 0;
     float maxH = 0;
     for (auto& c : children_) {
-        const Size s = c->Measure(inner);
+        const Size s = c->MeasureCached(inner);
         maxW = std::max(maxW, s.w);
         maxH = std::max(maxH, s.h);
     }
@@ -336,7 +381,7 @@ void Widget::Arrange(const Rect& finalRect) {
     Thickness m = margin >= 0 ? Get<Thickness>(margin) : Thickness{};
     const Rect content{finalRect.x + m.l, finalRect.y + m.t, std::max(0.0f, finalRect.w - m.H()),
                        std::max(0.0f, finalRect.h - m.V())};
-    for (auto& c : children_) c->Arrange(content);
+    for (auto& c : children_) c->ArrangeCached(content);
 }
 
 void Widget::PaintTree(PaintCtx& ctx, const ThemePalette& palette) {

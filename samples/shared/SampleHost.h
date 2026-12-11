@@ -1,22 +1,23 @@
 // SPDX-License-Identifier: MIT
-// Sample host: everything that is NOT about a particular page.
+// Sample entry point: markup delivery, and the options a page can set.
 //
 // A sample provides three things and gets a running window:
 //   1. the WAML payload (an RCDATA id, or a relative path for debug builds)
 //   2. a ViewModel factory
 //   3. a title
 //
-// Keeping this in one place matters because otherwise every sample carries its
-// own copy of the Win32 setup, D2D target management, DPI handling and input
-// plumbing -- six copies that drift apart. The rules encoded here (DIP layout
-// vs pixel input, COM per-process, #undef DrawText) were each learned the hard
-// way; see CODE_PLAN.md §7.4-7.6.
+// The Win32 side of this -- window class, render target, DPI, input, IME, frame
+// pump, borderless chrome -- is framework code now: wui::AppWindow
+// (framework/src/platform/AppWindow.h). It used to live here, and the first
+// downstream consumer copied the file and then let it drift, which is why it is
+// no longer a sample. What remains here is the part that is genuinely per-app:
+// which markup to load and how to report a self test.
 #pragma once
 
-// HostOptions and the entry points speak Win32 types (HINSTANCE), so the
-// windows header has to be visible here. NOMINMAX / WIN32_LEAN_AND_MEAN are set
-// by the build, and DrawText is #undef'd in the .cpp because winuser.h maps it
-// onto the PaintCtx method name.
+// HostOptions hands an HINSTANCE through to the framework, so the windows header
+// has to be visible here. NOMINMAX / WIN32_LEAN_AND_MEAN are set by the build, and
+// AppWindow.h removes winuser.h's DrawText macro before any framework header is
+// parsed.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -72,6 +73,22 @@ struct HostOptions {
     float widthDip = 420.0f;
     float heightDip = 560.0f;
 
+    // --- page-drawn window chrome -------------------------------------------
+    //
+    // A borderless window: the client area covers the whole window, so the page
+    // draws its own title bar. This is a HOST capability rather than a page trick
+    // because the parts Windows owns -- snap, resize edges, double-click to
+    // maximise, the DWM shadow -- cannot be re-implemented correctly from inside
+    // the widget tree. The page owns only the pixels and the buttons.
+    bool borderless = false;
+    // Height of the drag strip measured from the top edge, in DIPs. Zero leaves a
+    // borderless window with no drag area at all.
+    float titleBarHeightDip = 0.0f;
+    // Asked for every hit test inside the drag strip, in client DIPs: return false
+    // where the page drew an interactive control, so the click reaches the button
+    // instead of starting a window drag. Empty means "the whole strip drags".
+    std::function<bool(const wui::Point&)> titleBarDragTest;
+
     // Keyboard shortcuts: "Ctrl+S" -> the command to run. Dispatch order is
     // focused control first, then this table, so Ctrl+S in a TextBox is handled
     // by the box if the box wants it and reaches the table otherwise.
@@ -119,6 +136,11 @@ struct HostOptions {
     // which by convention is a WAML path. Give the host a chance to consume it
     // first (open the document); return true to skip the WAML interpretation.
     std::function<bool(const std::wstring&)> onLaunchFile;
+
+    // Where to remember the window rectangle between runs. Empty (the default)
+    // keeps no state, which is what every sample wants until it opts in; a self
+    // test always runs as if empty so it cannot inherit a previous run's window.
+    std::wstring placementPath;
 };
 
 // Runs the sample until the window closes. `makeVm` returns the root

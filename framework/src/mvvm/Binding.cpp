@@ -275,10 +275,22 @@ void Binding::OnSlotChanged(int slot, const Value& value) {
         lostFocusPending_ = true;
         return;
     }
-    if (!leaf_ || !leaf_->CanWrite()) {
-        if (!leaf_) RecordError("source is not resolved");
-        return;
+    if (!leaf_) {
+        // Recover before reporting. A control can publish a two-way value while the
+        // resolution pass has not reached this widget yet -- a virtualising list
+        // publishes its window from the first layout pass, and the rows a list
+        // creates are attached after the page context is already in place. Writing
+        // that through would fail the host's zero-error self test for something
+        // that is not actually misconfigured, so resolve once from the target's own
+        // context first. A genuinely missing source still fails below.
+        if (!source_ && target_) source_ = target_->EffectiveDataContext();
+        if (source_) ResolveChain();
+        if (!leaf_) {
+            RecordError("source is not resolved");
+            return;
+        }
     }
+    if (!leaf_->CanWrite()) return;
     applying_ = true;
     Value tmp = value;
     const VType sourceType = leaf_->Type();

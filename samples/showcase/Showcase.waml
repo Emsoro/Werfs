@@ -1,0 +1,252 @@
+<?waml version="0.1"?>
+<!--
+  samples/showcase — a borderless window with a page-drawn title bar, plus the
+  components that were built for it.
+
+  This is the CHROME page, and the only sample that owns its own window frame:
+
+    1  Title bar      drawn by the page. The host reports HTCAPTION over the strip
+                      and HTCLIENT over the buttons, so dragging, snapping,
+                      double-click-to-maximise and Aero shake are Windows' code,
+                      while the pixels are the page's (HostOptions::borderless).
+    2  Explorer       a TreeView, a draggable Splitter, and a TabView whose tab
+                      contents are three real subtrees.
+    3  Rich text      RichText + Run: one paragraph, many spans, one wrap pass.
+    4  Variable rows  VariableList: virtualisation for rows of different heights.
+    5  Dialogs        a ContentDialog opened by a bound bool, and a status line
+                      that reports what every control last published.
+
+  Bound to sample::ShowcaseVm in ShowcaseVm.h.
+
+  Two things worth reading the markup for:
+   - The title bar's buttons are ordinary Buttons with Commands. Nothing marks
+     them as "chrome": the host asks the widget tree whether the point under the
+     cursor is interactive, and only a non-interactive point starts a drag.
+   - ColumnDefinitions is BOUND. The Splitter writes ExplorerWidth, the ViewModel
+     turns it into "220,6,*", and the Grid re-parses that string. No widget sizes
+     another widget, and the divider needs no knowledge of the layout around it.
+-->
+<Page Background="AppBackground" Padding="0">
+  <Grid RowDefinitions="38,*,24" ColumnDefinitions="1*">
+
+    <!-- ================= Styles ================= -->
+    <Style x:Key="TitleButton" TargetType="Button">
+      <!-- A title-bar button fills the strip: 38 px tall is the row, not a
+           coincidence. Filling it also means the hit target and the painted
+           surface are the same rectangle, which is what stops a press near the
+           edge from becoming a window drag. -->
+      <Setter Property="Width" Value="46"/>
+      <Setter Property="Height" Value="38"/>
+      <Setter Property="CornerRadius" Value="0"/>
+      <Setter Property="Padding" Value="0,0,0,0"/>
+      <Setter Property="BorderThickness" Value="0,0,0,0"/>
+      <Setter Property="Background" Value="CardBackground"/>
+      <Setter Property="Foreground" Value="TextPrimary"/>
+    </Style>
+
+    <Style x:Key="Caption" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="Foreground" Value="TextSecondary"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+
+    <!-- ================= 1. Page-drawn title bar ================= -->
+    <Grid Grid.Row="0" Background="CardBackground" ColumnDefinitions="Auto,*,Auto">
+      <!-- Padding, not VerticalAlignment: a Grid fills its child, so the strip
+           centres its label cluster with the only thing it controls. -->
+      <StackPanel Orientation="Horizontal" Spacing="10" Padding="14,11,0,0">
+        <Shape Kind="Rectangle" ShapeWidth="16" ShapeHeight="16" CornerRadius="4"
+               Fill="Accent"/>
+        <TextBlock Text="Werfs Showcase" FontSize="13" FontWeight="SemiBold"
+                   Foreground="TextPrimary"/>
+        <TextBlock Text="borderless window · page-drawn title bar" FontSize="11"
+                   Foreground="TextSecondary"/>
+      </StackPanel>
+
+      <StackPanel Grid.Column="2" Orientation="Horizontal">
+        <!-- The three glyphs come from different Unicode blocks: at one font size
+             their ink measured 26x2, 12x12 and 18x19 px, and their centres sat at
+             three different heights. FontSize equalises the SIZE (10 / 22 / 15.5 →
+             all ~10x10 DIP); the bottom Padding equalises the CENTRE, because the
+             ink of each glyph sits differently inside its line box and padding is
+             the only vertical lever a Button offers. Padding is in DIPs, so this
+             holds at any DPI. -->
+        <Button Content="—" Style="{StaticResource TitleButton}" FontSize="10"
+                Padding="0,0,0,2" Command="{Binding MinimizeCommand}"/>
+        <Button Content="□" Style="{StaticResource TitleButton}" FontSize="22"
+                Padding="0,0,0,7.5" Command="{Binding MaximizeCommand}"/>
+        <Button Content="✕" Style="{StaticResource TitleButton}" FontSize="15.5"
+                Padding="0,0,0,1.5" Command="{Binding CloseCommand}"/>
+      </StackPanel>
+    </Grid>
+
+    <!-- ================= 2. Explorer + splitter + tabs ================= -->
+    <Grid Grid.Row="1" ColumnDefinitions="{Binding ExplorerColumns}">
+
+      <Border Grid.Column="0" Background="CardBackground" BorderThickness="0,1,0,0"
+              BorderBrush="CardBorder">
+        <Grid RowDefinitions="Auto,*">
+          <TextBlock Grid.Row="0" Text="OUTLINE" FontSize="10" FontWeight="SemiBold"
+                     Foreground="TextSecondary" Padding="14,10,0,8"/>
+          <TreeView Grid.Row="1" ItemsSource="{Binding TreeNodes}"
+                    SelectedItem="{Binding SelectedNode, Mode=TwoWay}"
+                    ItemHeight="24" Indent="14" FontSize="12" Padding="8,0,0,8"/>
+        </Grid>
+      </Border>
+
+      <!-- The divider reports a POSITION. The Grid above turns it into the first
+           track's width, so the pane resizes without the Splitter ever knowing
+           what it is dividing. -->
+      <Splitter Grid.Column="1" Value="{Binding ExplorerWidth, Mode=TwoWay}"
+                Minimum="160" Maximum="460" Thickness="6" Margin="0,1,0,0"/>
+
+      <TabView Grid.Column="2" ItemsSource="{Binding Documents}"
+               SelectedIndex="{Binding ActiveIndex, Mode=TwoWay}"
+               TabStyle="{Binding TabStyleIndex}"
+               Background="AppBackground" Padding="0">
+
+        <!-- ---------- Tab 1: RichText ---------- -->
+        <ScrollViewer>
+          <StackPanel Orientation="Vertical" Spacing="14" Padding="22">
+            <TextBlock Text="RichText — one paragraph, many spans" FontSize="20"
+                       FontWeight="SemiBold" Foreground="TextPrimary"/>
+            <TextBlock Text="TextBlock draws a single run: one size, one weight, one colour. A bold lead-in followed by body text is a PARAGRAPH, and two TextBlocks cannot share a line — the wrap breaks. RichText lays every span out in one line-breaking pass."
+                       FontSize="12" Foreground="TextSecondary" TextWrapping="Wrap"/>
+
+            <Border Background="CardBackground" BorderBrush="CardBorder" BorderThickness="1"
+                    CornerRadius="8" Padding="16">
+              <StackPanel Orientation="Vertical" Spacing="14">
+                <RichText FontSize="14">
+                  <Run Text="Lead-in in bold. " FontWeight="Bold"/>
+                  <Run Text="The rest of this paragraph is an ordinary weight, and it keeps going long enough that the wrapping has to happen across span boundaries — which is the whole reason this control exists."/>
+                </RichText>
+
+                <RichText FontSize="14">
+                  <Run Text="A span can change weight ("/>
+                  <Run Text="SemiBold" FontWeight="SemiBold"/>
+                  <Run Text=" or "/>
+                  <Run Text="Bold" FontWeight="Bold"/>
+                  <Run Text="), colour ("/>
+                  <Run Text="accent" Foreground="Accent"/>
+                  <Run Text=", "/>
+                  <Run Text="secondary" Foreground="TextSecondary"/>
+                  <Run Text=") and family. The token "/>
+                  <Run Text="PaintCtx::DrawText" IsCode="True"/>
+                  <Run Text=" is inline code, drawn on its own tinted box."/>
+                </RichText>
+
+                <RichText FontSize="13">
+                  <Run Text="A token wider than the line breaks by character, the same rule TextBlock uses, so a path cannot overflow: "
+                       Foreground="TextSecondary"/>
+                  <Run Text="D:\Cplusplus\Werfs\framework\src\core\Controls.cpp" IsCode="True"/>
+                </RichText>
+              </StackPanel>
+            </Border>
+
+            <Border Background="CardBackground" BorderBrush="CardBorder" BorderThickness="1"
+                    CornerRadius="8" Padding="16">
+              <StackPanel Orientation="Vertical" Spacing="10">
+                <TextBlock Text="Why read-only" FontSize="15" FontWeight="SemiBold"
+                           Foreground="TextPrimary"/>
+                <TextBlock Text="Editing needs a caret, selection and IME composition against a styled model — a different control with a different contract. A text box that loses its formatting on the first keystroke would be worse than no editable rich text at all."
+                           FontSize="12" Foreground="TextSecondary" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- ---------- Tab 2: VariableList ---------- -->
+        <StackPanel Orientation="Vertical" Spacing="12" Padding="22">
+          <TextBlock Text="VariableList — rows that are not all the same height"
+                     FontSize="20" FontWeight="SemiBold" Foreground="TextPrimary"/>
+          <TextBlock Text="A fixed pitch is what makes ListBox's window arithmetic O(1): row N starts at N × ItemHeight. These rows are 44, 62 and 80 px tall, so the list keeps a prefix sum of heights and binary-searches it instead. 48 rows exist in the model; only the visible window has widgets."
+                     FontSize="12" Foreground="TextSecondary" TextWrapping="Wrap"/>
+
+          <Border Background="CardBackground" BorderBrush="CardBorder" BorderThickness="1"
+                  CornerRadius="8" Padding="8">
+            <VariableList ItemsSource="{Binding CardRows}" Height="300"
+                          SelectedIndex="{Binding SelectedRowIndex, Mode=TwoWay}"
+                          ItemHeight="44">
+              <VariableList.ItemTemplate>
+                <DataTemplate>
+                  <Border Background="ControlFill" CornerRadius="6" Padding="12,8,12,8"
+                          Margin="0,0,0,4">
+                    <StackPanel Orientation="Vertical" Spacing="3">
+                      <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
+                                 Foreground="TextPrimary"/>
+                      <TextBlock Text="{Binding Body}" FontSize="12"
+                                 Foreground="TextSecondary" TextWrapping="Wrap"/>
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </VariableList.ItemTemplate>
+            </VariableList>
+          </Border>
+
+          <TextBlock Text="{Binding RowDetail}" FontSize="12" Foreground="TextSecondary"
+                     TextWrapping="Wrap"/>
+          <TextBlock Text="Click a row, then use Up/Down, Home/End and Page keys: the selection scrolls the row into view using its own height, not a constant."
+                     FontSize="11" Foreground="TextSecondary" TextWrapping="Wrap"/>
+        </StackPanel>
+
+        <!-- ---------- Tab 3: Dialogs and the splitter ---------- -->
+        <StackPanel Orientation="Vertical" Spacing="12" Padding="22">
+          <TextBlock Text="Declarative dialogs and a bound splitter" FontSize="20"
+                     FontWeight="SemiBold" Foreground="TextPrimary"/>
+          <TextBlock Text="The dialog is declared once at the bottom of this page and never re-created. IsOpen is a bound bool, so the ViewModel decides when to ask; Result carries the button that won. It is an overlay owned by the root, so it covers the whole window — including the title bar — even though it is declared inside the Grid."
+                     FontSize="12" Foreground="TextSecondary" TextWrapping="Wrap"/>
+
+          <StackPanel Orientation="Horizontal" Spacing="10">
+            <Button Content="Open the dialog" Command="{Binding OpenDialogCommand}"/>
+            <Button Content="Minimize" Command="{Binding MinimizeCommand}"/>
+            <Button Content="Maximize / restore" Command="{Binding MaximizeCommand}"/>
+          </StackPanel>
+
+          <Border Background="CardBackground" BorderBrush="CardBorder" BorderThickness="1"
+                  CornerRadius="8" Padding="16">
+            <StackPanel Orientation="Vertical" Spacing="8">
+              <TextBlock Text="What the dialog returned" FontSize="13" FontWeight="SemiBold"
+                         Foreground="TextPrimary"/>
+              <TextBlock Text="{Binding DialogVerdict}" FontSize="12"
+                         Foreground="TextSecondary" TextWrapping="Wrap"/>
+              <TextBlock Text="Grid track spec (written by the splitter)" FontSize="13"
+                         FontWeight="SemiBold" Foreground="TextPrimary" Padding="0,8,0,0"/>
+              <TextBlock Text="{Binding ExplorerColumns}" FontSize="12"
+                         Foreground="TextSecondary"/>
+              <TextBlock Text="Drag the divider between the outline and the tabs: the Splitter writes ExplorerWidth, the ViewModel formats the track spec, the Grid re-parses it."
+                         FontSize="11" Foreground="TextSecondary" TextWrapping="Wrap"/>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </TabView>
+    </Grid>
+
+    <!-- ================= 3. Status line ================= -->
+    <Border Grid.Row="2" Background="CardBackground" BorderThickness="0,1,0,0"
+            BorderBrush="CardBorder" Padding="14,0,14,0">
+      <Grid ColumnDefinitions="*,Auto">
+        <TextBlock Grid.Column="0" Text="{Binding StatusText}" Style="{StaticResource Caption}"
+                   Padding="0,5,0,0" VerticalAlignment="Center"/>
+        <!-- One click cycles the strip's skin (Card -> Segmented -> Obsidian). The
+             skin is a TabView property, so this is an ordinary bound command: the
+             page never touches the control. -->
+        <Button Grid.Column="1" Content="{Binding TabStyleLabel}"
+                Command="{Binding CycleTabStyleCommand}"
+                FontSize="11" Height="20" Padding="8,0" CornerRadius="5"
+                Margin="0,2,0,2" VerticalAlignment="Center"
+                Background="ControlFill" BorderBrush="CardBorder" BorderThickness="1"
+                Foreground="TextSecondary"/>
+      </Grid>
+    </Border>
+
+    <!-- ================= 4. The dialog, declared once ================= -->
+    <ContentDialog x:Name="ShowcaseDialog"
+                   Title="A declarative dialog"
+                   Message="Shown by a bound bool, closed by a button, reported through Result. Escape lands on Cancel, never on Don't save."
+                   IsOpen="{Binding DialogOpen, Mode=TwoWay}"
+                   Result="{Binding DialogResult, Mode=TwoWay}"
+                   PrimaryButtonText="Save"
+                   SecondaryButtonText="Don't save"
+                   CloseButtonText="Cancel"/>
+  </Grid>
+</Page>

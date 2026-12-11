@@ -4,7 +4,7 @@
 
 用声明式的 WAML 描述界面，用 C++20 编写逻辑，用 MVVM 连接两者。所有渲染、布局、输入、焦点都由自研的 C++ 引擎完成 —— 没有 WebView、没有 .NET、没有 Qt、没有 JS 引擎。产物是单文件 exe。
 
-> 版本 **0.14.4.0** · MIT · Windows 10/11 x64
+> 版本 **0.22.0.0** · MIT · Windows 10/11 x64
 
 **扫码进群交流**
 
@@ -69,12 +69,12 @@ Windows 上做原生界面，传统有两条路：Win32 裸写（繁琐、易错
 
 | 类别 | 控件 |
 |---|---|
-| 布局 | `Grid`（行列 + 跨行跨列）· `StackPanel` · `WrapPanel` · `VariableSizedWrapGrid` · `Canvas` · `Viewbox` · `Expander` · `Border` · `Page` · `ScrollViewer` |
-| 文本 | `TextBlock`（`TextWrapping="Wrap"`、`TextTrimming="None\|CharacterEllipsis"`、`LineHeight`）· `TextBox`（`AcceptsReturn` 多行、`TextWrapping="NoWrap\|Wrap"` 显式换行开关、溢出时内置竖滚动条 + 滚轮/拖动、`AutoScroll="None\|ToEnd"`（`ToEnd` 为粘性跟随：在底部时跟最新行，向上滚即脱离，回到底部重新跟随）、`ScrollOffset` 双向可绑定、鼠标点选/拖拽选区、`Ctrl+A/C/X/V`、`Background`/`BorderThickness`） |
+| 布局 | `Grid`（行列 + 跨行跨列）· `StackPanel` · `WrapPanel` · `VariableSizedWrapGrid` · `Canvas` · `Viewbox` · `Expander` · `Splitter`（可拖分隔条，`Value` 双向） · `Border` · `Page` · `ScrollViewer` |
+| 文本 | `RichText` + `Run`（一段文字多个 span：粗体/颜色/等宽/行内代码，共用一次换行）· `TextBlock`（`TextWrapping="Wrap"`、`TextTrimming="None\|CharacterEllipsis"`、`LineHeight`）· `TextBox`（`AcceptsReturn` 多行、`TextWrapping="NoWrap\|Wrap"` 显式换行开关、溢出时内置竖滚动条 + 滚轮/拖动、`AutoScroll="None\|ToEnd"`（`ToEnd` 为粘性跟随：在底部时跟最新行，向上滚即脱离，回到底部重新跟随）、`ScrollOffset` 双向可绑定、鼠标点选/拖拽选区、`Ctrl+A/C/X/V`、`Background`/`BorderThickness`） |
 | 输入 | `Button` · `CheckBox` · `RatingControl`（星级评分） · `BreadcrumbBar`（可点击路径） |
 | 图像 | `Image`（可注入解码器）· `SvgImage`（内置 SVG 光栅化）· `PersonPicture` |
 | 状态 | `ProgressBar` · `ProgressRing` · `LoadingSpinner`（四种等待动画） |
-| 集合 | `ListBox` + `DataTemplate` · `TreeView`（层级/展开/选中） · `TabView`（切换/关闭/新建） |
+| 集合 | `ListBox` + `DataTemplate` · `VariableList`（**可变行高**虚拟列表，行高由模型 `RowHeight` 给出） · `TreeView`（层级/展开/选中） · `TabView`（切换/关闭/新建） |
 | 外壳 | `MenuBar` · `MenuBarItem` · `MenuFlyout` · `MenuFlyoutItem` · `MenuFlyoutSubItem` · `MenuFlyoutSeparator` · `CommandBar` · `AppBarButton` · `AppBarSeparator` · `AppBarToggleButton` · `ContentDialog` |
 
 面板放置属性写在**子元素**上（本框架无附加属性语法）：
@@ -108,7 +108,7 @@ pwsh -File build.ps1 all -Clean   # 清空输出目录后重建
 | 目标 | 产物 | 说明 |
 |---|---|---|
 | *（无参数）* | 全部示例 | **默认**：等价于 `samples` |
-| `samples` | `waml_basic.exe` `waml_list.exe` `waml_binding.exe` `waml_theming.exe` `waml_usercontrol.exe` `waml_editor.exe` `waml_charts.exe` `waml_animation.exe` | 构建所有示例（release） |
+| `samples` | `waml_basic.exe` `waml_list.exe` `waml_binding.exe` `waml_theming.exe` `waml_usercontrol.exe` `waml_editor.exe` `waml_charts.exe` `waml_animation.exe` `waml_showcase.exe` | 构建所有示例（release） |
 | `basic` | `waml_basic.exe` | 只构基础控件示例 |
 | `list` | `waml_list.exe` | 只构集合与布局示例 |
 | `binding` | `waml_binding.exe` | 只构绑定模式示例（四种模式对照） |
@@ -117,6 +117,7 @@ pwsh -File build.ps1 all -Clean   # 清空输出目录后重建
 | `charts` | `waml_charts.exe` | 只构图表示例（百万点实时流 + 50 柱/50 线 + K 线时间范围 + 视口暂停） |
 | `animation` | `waml_animation.exe` | 只构动效示例（四种等待动画 + 阻尼移动/渐隐渐显/缩放 + 注入式帧时钟） |
 | `editor` | `waml_editor.exe` | 只构编辑器示例（菜单/工具栏/多标签/文件对话框） |
+| `showcase` | `waml_showcase.exe` | 只构窗口外壳示例（无边框窗口 + 自绘标题栏 + 富文本/可拖分栏/可变行高虚拟列表） |
 | `basic_py` | `_wui.pyd` `waml_basic_py.exe` | Python 驱动 MVVM 示例（经 CMake 构建，详见下文） |
 | `all` | 全部 | 示例 + 全部工具与测试 |
 | `debug` | 各示例 | 符号 + WAML 读磁盘，改界面免重编 |
@@ -151,7 +152,7 @@ pwsh -File build.ps1 all
 
 单一来源，CI 可用同名环境变量覆盖：
 
-当前默认版本为 `0.14.4.0`。CI 可用同名环境变量覆盖任意字段：
+当前默认版本为 `0.22.0.0`。CI 可用同名环境变量覆盖任意字段：
 
 ```powershell
 $env:WUI_VERSION_BUILD = '1'
@@ -208,14 +209,14 @@ Python 侧约定（见 `samples/basic_py/wui.py`）：
 
 ```text
 framework/src/
-    core/       Widget 树、布局、失效传播、控件、值类型、主题、浮层（Overlay）
+    core/       Widget 树、布局、失效传播、控件、值类型、主题、浮层（Overlay）、虚拟化（Virtualizer）
     mvvm/       ObservableProperty / ObservableList / RelayCommand / Binding
     waml/       Lexer、Parser、Validator、诊断、实例化
-    platform/   Resources（资源/版本/路径）、FileDialog（打开/保存/选文件夹）
-    render/     SoftwareRender（测试用）、D2DRender（真实后端）
+    platform/   Resources（资源/版本/路径）、FileDialog（打开/保存/选文件夹）、TextInput（IME 管线 + 剪贴板）、**AppWindow（窗口宿主：类注册、帧泵、DPI、输入/IME 分发、无边框 chrome、placement）**
+    render/     SoftwareRender（测试用）、D2DRender（真实后端：软件快照 + 生产级 `HwndPaintContext`）
 
 samples/                ← 示例，单向依赖框架
-    shared/                共享宿主：窗口、D2D、DPI、输入分发、浮层分派
+    shared/                薄 shim：WAML 交付 + 自测日志（窗口在 framework/platform/AppWindow）
     basic/                 **已实现** 基础控件：TextBlock/Button/TextBox/CheckBox/Border
     list/                  **已实现** 集合与布局：ListBox + Grid/WrapPanel/Canvas/VariableSizedWrapGrid/Viewbox/Expander/TabView
     editor/                **已实现** 集成：菜单 + 工具栏 + 多标签 + 未保存提示 + 文件对话框
@@ -223,6 +224,7 @@ samples/                ← 示例，单向依赖框架
     theming/               **已实现** Light/Dark 实时切换与 token 面板
     usercontrol/           **已实现** 三层独立数据源 + 主 WAML 内嵌两 VM + ServerEditor.waml 子页回传
     animation/             **已实现** 四种等待动画 + 阻尼移动 / 渐隐渐显 / 缩放三种组件变换
+    showcase/              **已实现** 无边框窗口 + 页面自绘标题栏 + RichText / Splitter / VariableList + 可切换的 TabView 皮肤（Card / Segmented / Obsidian）
     basic_py/              **已实现** Python ViewModel 驱动 UI（main.py / wui.py / native 桥接 / exe 启动器）
 
 tests/   bench/   tools/     ← 框架级工具，不依赖示例
@@ -249,12 +251,13 @@ tests/   bench/   tools/     ← 框架级工具，不依赖示例
 | 7 | `animation` | **四种主流等待动画**：Windows 式转圈 / 四竖条 / 五球越顶回队首 / 三点弹跳，共用一个注入式相位 | **已实现** |
 | 8 | `basic_py` | **Python 驱动 MVVM**：ViewModel 用 Python 写，C++ 只做 UI 引擎 | **已实现**（经 CMake 构建） |
 | 9 | `charts` | **成本**：百万点实时流、四种降采样、实测帧率 | **已实现** |
+| 10 | `showcase` | **窗口外壳 + 新组件**：无边框窗口与页面自绘标题栏（`HostOptions::borderless`）、RichText/Run 富文本、Splitter 可拖分栏、VariableList 可变行高虚拟列表 | **已实现** |
 
 九个示例分工明确：`basic` 是**入门页**（五个控件、一个数据源，看完就会写第一段 WAML），`list` 是**布局验收现场**（六个面板装进一个真实页面，也因此暴露了 `auto` 列宽、跨行重叠、文字换行三个缺陷），`editor` 是**集成点**（把文件对话框、菜单、工具栏、标签页、模态确认串成一个能真用的窗口），`binding` 是**行为对照 + 校验最佳实践**（四种绑法并排；规则集中在 VM，WAML 只绑定 UI-ready 的错误文本、红框颜色和 `!` 标记），`theming` 是**颜色分层**（token 跟主题走、字面量不动），`usercontrol` 是**数据源分层与页面组合**（一份模板三份数据，主 WAML 内嵌两个 VM，第二个 WAML 子页带第三个 VM 并把结果回传给主 VM），`animation` 是**时间边界**（一个注入的 `dt` 同时驱动四种等待动画和三种组件属性变换，暂停即冻结、快照仍确定性），`charts` 是**成本**（同一份百万点数据，开与不关降采样的帧时间当场量给你看），`basic_py` 是**语言边界**（ViewModel 用 Python 写，UI 引擎与绑定仍是 C++）。
 
 > `files` 示例**已并入 `editor`**：它原本的四个区块（打开 / 另存为 / 选文件夹 / 读取预览）里，前三个和第四个都是编辑器的正常功能；单独做一个示例只会变成「按钮 → 弹框 → 显示路径」的纯演示，没有真实用途来暴露接线错误。
 
-所有示例共用 `samples/shared/SampleHost`（Win32 窗口 + D2D + DPI + 输入分发 + 浮层分派），示例本身只提供 WAML、ViewModel 和标题。加一个新示例 = 新建目录 + 三件套 + 在 `build.ps1` 的注册表加一行。详细规划见 `CODE_PLAN.md` §10a。
+所有示例共用 `samples/shared/SampleHost`；它现在只是薄 shim（哪个 WAML 载荷、自测日志），窗口本身是框架的 `wui::AppWindow`（`platform/AppWindow.h`：类注册 + D2D target + DPI + 输入/IME 分发 + 帧泵 + 无边框 chrome + placement）。示例只提供 WAML、ViewModel 和标题。加一个新示例 = 新建目录 + 三件套 + 在 `build.ps1` 的注册表加一行。详细规划见 `CODE_PLAN.md` §10a。
 
 两处值得照抄的组合方式：
 
@@ -272,7 +275,7 @@ tests/   bench/   tools/     ← 框架级工具，不依赖示例
 | P1 常用增强 | 16（**14 已完成**） | ✅ `ComboBox` `Flyout` `ToolTip` `Popup` `ContentDialog` `AutoSuggestBox` `MenuFlyout` `CommandBar` `AppBarButton` `AppBarToggleButton` `AppBarSeparator` `MenuBar` `BreadcrumbBar` `RatingControl` ／ 待做 `TeachingTip` `SplitView` | 进行中 |
 | P2 长尾 | 51 | 虚拟化集合、日期时间、动画过渡、导航容器、媒体等 | 按需，不承诺 |
 
-目前 **57 个控件可用**（原有 9 个 + 6 个布局面板 + 10 个外壳控件 + P0 补齐的 17 个 + P1 弹出的 8 个 + 图表 `Chart`/`ChartPlot` + `LoadingSpinner` + `AppBarToggleButton`/`BreadcrumbBar`/`RatingControl` + `SvgImage` + `ContentHost`）。框架改造已全部完成：`Grid` 行列布局、`VariableSizedWrapGrid` 跨行列换行、`TextBlock`/`TextBox` 文字换行（`TextBox` 还可显式 `TextWrapping`、内置滚动条与 `AutoScroll` 跟随最新文本）、**浮层子系统**（`OverlayLayer`，同时解锁菜单、工具栏溢出与模态）、**单选模型**、**快捷键路由**、**`RelativePanel` 附加属性与按名查兄弟**、**`Image` 的 WIC 解码（可注入）**、**`PaintCtx` 画线/椭圆/位图**、**`RadioButton` 组作用域**、**`HorizontalAlignment`/`VerticalAlignment`**、**`FontFamily` 等宽字体**、**承载任意控件子树的 `Flyout` 浮层**、**`VisualState` 与动画过渡**、**`Popup` 原语与 `AutoSuggestBox`**、**`LoadingSpinner` 的四种等待动画**、**`Expander.IsExpanded` 可绑定**、**`AppBarToggleButton`/`BreadcrumbBar`/`RatingControl`**、**`TextBox` 鼠标选区与剪贴板（`IClipboardService`）**、**内置 SVG 光栅化的 `SvgImage`**、**`TextBlock` 的 `TextTrimming`/`LineHeight`、`ProgressBar.Maximum`、`Slider.SmallChange`、`Chart.AxisLeftPadding` 等细化属性**。
+目前 **61 个控件可用**（原有 9 个 + 6 个布局面板 + 10 个外壳控件 + P0 补齐的 17 个 + P1 弹出的 8 个 + 图表 `Chart`/`ChartPlot` + `LoadingSpinner` + `AppBarToggleButton`/`BreadcrumbBar`/`RatingControl` + `SvgImage` + `ContentHost` + `RichText`/`Run` + `Splitter` + `VariableList`）。框架改造已全部完成：`Grid` 行列布局、`VariableSizedWrapGrid` 跨行列换行、`TextBlock`/`TextBox` 文字换行（`TextBox` 还可显式 `TextWrapping`、内置滚动条与 `AutoScroll` 跟随最新文本）、**浮层子系统**（`OverlayLayer`，同时解锁菜单、工具栏溢出与模态）、**单选模型**、**快捷键路由**、**`RelativePanel` 附加属性与按名查兄弟**、**`Image` 的 WIC 解码（可注入）**、**`PaintCtx` 画线/椭圆/位图**、**`RadioButton` 组作用域**、**`HorizontalAlignment`/`VerticalAlignment`**、**`FontFamily` 等宽字体**、**承载任意控件子树的 `Flyout` 浮层**、**`VisualState` 与动画过渡**、**`Popup` 原语与 `AutoSuggestBox`**、**`LoadingSpinner` 的四种等待动画**、**`Expander.IsExpanded` 可绑定**、**`AppBarToggleButton`/`BreadcrumbBar`/`RatingControl`**、**`TextBox` 鼠标选区与剪贴板（`IClipboardService`）**、**内置 SVG 光栅化的 `SvgImage`**、**`TextBlock` 的 `TextTrimming`/`LineHeight`、`ProgressBar.Maximum`、`Slider.SmallChange`、`Chart.AxisLeftPadding` 等细化属性**。
 
 ---
 
@@ -280,7 +283,7 @@ tests/   bench/   tools/     ← 框架级工具，不依赖示例
 
 | 目标 | 用途 |
 |---|---|
-| `waml_basic.exe` / `waml_list.exe` / `waml_binding.exe` / `waml_theming.exe` / `waml_usercontrol.exe` / `waml_editor.exe` / `waml_charts.exe` / `waml_animation.exe` | 真实 Win32 窗口 |
+| `waml_basic.exe` / `waml_list.exe` / `waml_binding.exe` / `waml_theming.exe` / `waml_usercontrol.exe` / `waml_editor.exe` / `waml_charts.exe` / `waml_animation.exe` / `waml_showcase.exe` | 真实 Win32 窗口 |
 | `<sample>.exe --selftest` | 无窗口自检，写 `selftest.log`，退出码表示结果 |
 | `waml_tests.exe` | 285 个单元/集成用例 |
 | `waml_interact.exe <页面.waml>` | 无窗口驱动真实输入（点击、键盘、菜单、对话框）；按文件名分派到对应页面的检查 |
@@ -744,6 +747,7 @@ demo.waml(12,5): error WAML0102: 'wui/TextBlock' has no property 'Txt' (did you 
 | `CODE_PLAN.md` | 实施计划 + 技术验证报告：架构决策、迭代路线、风险登记、缺陷复盘 |
 | `samples/basic/Basic.waml` | 五个基础控件，单一数据源 |
 | `samples/animation/Animation.waml` | 四种主流等待动画，共用一个注入式时钟 |
+| `samples/showcase/Showcase.waml` | 无边框窗口的自绘标题栏、RichText 富文本、可拖分栏、可变行高虚拟列表 |
 
 ---
 

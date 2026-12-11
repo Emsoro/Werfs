@@ -79,7 +79,7 @@ param(
     [ValidateSet('samples', 'all', 'debug', 'tests', 'bench', 'snapshot',
                  'interact', 'probe', 'probedbg', 'res', 'icon', 'dpishot',
                  'basic', 'list', 'binding', 'theming', 'usercontrol', 'editor',
-                 'charts', 'animation', 'basic_py')]
+                 'charts', 'animation', 'basic_py', 'showcase')]
     [string]$Target = 'samples',
 
     [switch]$Clean,
@@ -193,8 +193,8 @@ function Get-VersionPart {
 }
 
 $VersionMajor = Get-VersionPart 'MAJOR' '0'
-$VersionMinor = Get-VersionPart 'MINOR' '14'
-$VersionPatch = Get-VersionPart 'PATCH' '4'
+$VersionMinor = Get-VersionPart 'MINOR' '22'
+$VersionPatch = Get-VersionPart 'PATCH' '0'
 $VersionBuild = Get-VersionPart 'BUILD' '0'
 $VersionString = "$VersionMajor.$VersionMinor.$VersionPatch.$VersionBuild"
 
@@ -275,11 +275,20 @@ $SvgCSources = @(Get-ChildItem -LiteralPath (Join-Path $LunaRoot 'plutovg\source
     ForEach-Object { $_.FullName })
 $CoreSources = @($CoreSources) + $SvgCppSources + $SvgCSources
 
-$RenderSources = @(Join-Path $Framework 'src\render\D2DRender.cpp')
+# The D2D backend and the window host built on it. Kept out of $CoreSources for the
+# same reason CMake keeps wui_render_d2d separate: a headless tool must not pull
+# the GPU stack in to run tests. AppWindowWin32.cpp needs DWriteTextService, so it
+# is compiled wherever D2DRender.cpp is.
+$RenderSources = @(
+    (Join-Path $Framework 'src\render\D2DRender.cpp')
+    (Join-Path $Framework 'src\platform\AppWindowWin32.cpp')
+)
 
 $Libs = @(
     'd2d1.lib', 'dwrite.lib', 'comctl32.lib', 'ole32.lib', 'user32.lib',
-    'gdi32.lib', 'shell32.lib', 'version.lib', 'advapi32.lib', 'uuid.lib', 'ole32.lib'
+    'gdi32.lib', 'shell32.lib', 'version.lib', 'advapi32.lib', 'uuid.lib', 'ole32.lib',
+    # DwmSetWindowAttribute: the corner preference for a borderless window.
+    'dwmapi.lib'
 )
 
 $Manifest = Join-Path $IconSourceDir 'app.manifest'
@@ -680,6 +689,11 @@ $SampleRegistry = @(
     # motion can be injected (and frozen) from the host without the control ever
     # reading a wall clock -- which is what keeps snapshots deterministic.
     @{ Name = 'animation'; Exe = 'waml_animation'; Res = 'animation' }
+    # The chrome page: the only sample that draws its own window frame
+    # (HostOptions::borderless). It also carries the components built for it --
+    # RichText, Splitter and VariableList -- so they are shown in a real layout
+    # rather than in isolation.
+    @{ Name = 'showcase'; Exe = 'waml_showcase'; Res = 'showcase' }
 )
 
 function Build-RegisteredSample {

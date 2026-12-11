@@ -4,6 +4,7 @@
 // shell pieces: MenuBar, CommandBar and ContentDialog.
 #pragma once
 
+#include "Virtualization.h"
 #include "Widget.h"
 
 #include <functional>
@@ -22,6 +23,63 @@ public:
 private:
     // Filled by Measure when TextWrapping="Wrap"; empty for single-line text.
     std::vector<std::wstring> wrappedLines_;
+};
+
+// One styled span inside a RichText paragraph.
+//
+// A Run is declared as a CHILD but is never a layout participant: it carries
+// properties, the same way MenuFlyoutItem carries a menu row. Its own measure is
+// zero and it paints nothing, because the text it describes belongs to the
+// paragraph that owns it -- a Run that pretended to have a size would carve a
+// hole in the line it is supposed to continue.
+class Run : public Widget {
+public:
+    void OnPaint(PaintCtx&, const ThemePalette&) override {}
+    Size Measure(const Size& available) override;
+};
+
+// A read-only paragraph assembled from styled spans.
+//
+// TextBlock draws ONE run: one size, one weight, one colour. A bold lead-in
+// followed by body text is a PARAGRAPH, and splitting it into two TextBlocks
+// breaks wrapping -- the second block cannot continue the line the first one
+// ends on, so the "paragraph" reflows into a stack of blocks. RichText exists
+// for exactly that case: every span takes part in one line-breaking pass, so the
+// text wraps as prose while the styles change inside the line.
+//
+// Deliberately read-only. Editing needs a caret, selection and IME composition
+// against a styled model -- a different control with a different contract. A
+// text box that silently loses formatting on the first keystroke is worse than
+// no editable rich text at all.
+class RichText : public Widget {
+public:
+    Size Measure(const Size& available) override;
+    void Arrange(const Rect& finalRect) override;
+    void OnPaint(PaintCtx& ctx, const ThemePalette& palette) override;
+
+    // Test hook: the number of visual lines the last layout produced.
+    size_t LineCount() const { return lines_.size(); }
+
+private:
+    // A horizontal slice of one run's text on one line. Storing run + offset +
+    // length (rather than a copy of the string) keeps a paragraph of ten spans
+    // from copying its text once per line it wraps onto.
+    struct Piece {
+        size_t run = 0;
+        size_t offset = 0;
+        size_t length = 0;
+        float x = 0;
+        float width = 0;
+    };
+    struct Line {
+        std::vector<Piece> pieces;
+    };
+    // Lays the spans out for `wrapWidth` (<= 0 means "do not wrap").
+    void BuildLayout(float wrapWidth);
+
+    std::vector<WidgetPtr> runs_;
+    std::vector<Line> lines_;
+    float builtWidth_ = -1.0f;
 };
 
 class Border : public Widget {
@@ -248,6 +306,43 @@ private:
     Rect Track() const;
     bool dragging_ = false;
 };
+
+// A draggable divider between two panes.
+//
+// It reports a POSITION, not a size: `Value` is the extent of the pane before it
+// in DIPs, the same shape Slider reports a number in. The control never resizes
+// anything itself, because the pane it divides may be sized by a Grid track, a
+// fixed Width or a star -- only the page knows which. The whole contract is
+// "bind Value TwoWay, and bind the layout that depends on it to the same
+// property".
+//
+// Dragging is computed in WINDOW space on purpose. The divider moves as the
+// value changes, so a delta measured in the widget's own coordinates would be
+// undone by the same layout pass that applied it, and the drag would stall
+// after one pixel.
+class Splitter : public Widget {
+public:
+    Size Measure(const Size& available) override;
+    void OnPaint(PaintCtx& ctx, const ThemePalette& palette) override;
+    Widget* HitTest(const Point& p) override;
+    void OnPointerDown(const Point& local) override;
+    void OnPointerMove(const Point& local) override;
+    void OnPointerUp(const Point& local) override;
+    void OnPointerEnter() override;
+    void OnPointerLeave() override;
+    bool OnKeyDown(int vk) override;
+    bool Focusable() const override { return true; }
+
+private:
+    void SetFromWindow(float windowAlong);
+
+    bool dragging_ = false;
+    // Where the press landed, in window space, and the value at that moment.
+    // Both survive the divider being moved by the layout the drag causes.
+    float grabWindow_ = 0.0f;
+    float grabValue_ = 0.0f;
+};
+
 
 // A button that fires repeatedly while held.
 //
@@ -1028,6 +1123,12 @@ private:
     WidgetPtr CreateItemWidget(size_t index);
     // Makes the realized rows exactly the model range [first, last).
     void SetWindow(size_t first, size_t last);
+    // Rows that scrolled out are kept for reuse: instantiating the template again is
+    // the expensive half of realizing a row, and re-pointing an existing widget at
+    // another item only costs a DataContext + rebind.
+    WidgetPtr TakePooledRow();
+    // Detaches every realized row and puts it in the pool (when allowed).
+    void RecycleRows(bool keepForReuse);
     // Recomputes the window from offset_, viewportH_ and the model count.
     void UpdateWindow();
     void ClampScroll();
@@ -1043,6 +1144,9 @@ private:
     std::shared_ptr<DataTemplate> template_;
     // Realized rows, aligned with model indices [realizedFirst_, ...).
     std::vector<WidgetPtr> itemWidgets_;
+    // Reusable row widgets; see RecycleRows. Capped so a scroll cannot turn the pool
+    // into a second copy of the model.
+    std::vector<WidgetPtr> pooled_;
     size_t realizedFirst_ = 0;
     size_t modelCount_ = 0;
     float itemHeight_ = 26.0f;
@@ -1067,6 +1171,106 @@ private:
     // True while PublishState writes ScrollOffset, so the write is not read back as
     // a scroll request.
     bool writingScrollOffset_ = false;
+};
+
+// ---------------------------------------------------------------------------
+// VariableList: virtualisation for rows that are not all the same height.
+//
+// ListBox's pitch is a constant, and that constant is what makes its window
+// arithmetic O(1): row N starts at N * ItemHeight. A row that carries a title, a
+// subtitle and a wrapped paragraph cannot be constant, so this list keeps a
+// prefix sum of row heights and binary-searches it. The cost of a frame is still
+// bounded by the viewport; only the arithmetic changes.
+//
+// Where the height comes from matters: the MODEL answers, through an optional
+// `RowHeight` number property on the item. Measuring every row template to
+// discover real heights would mean measuring the whole model, which is the one
+// pass virtualisation exists to avoid. An item without the property is exactly
+// `ItemHeight` tall, so a uniform list degrades to ListBox rather than breaking.
+// ---------------------------------------------------------------------------
+class VariableList : public Selector, public IListObserver {
+public:
+    VariableList();
+    ~VariableList() override;
+
+    Size Measure(const Size& available) override;
+    void Arrange(const Rect& finalRect) override;
+    void OnPaint(PaintCtx& ctx, const ThemePalette& palette) override;
+    Widget* HitTest(const Point& p) override;
+    bool OnPointerWheel(float deltaLines) override;
+    void OnPointerDown(const Point& local) override;
+    bool OnKeyDown(int vk) override;
+    bool Focusable() const override { return true; }
+    void OnSlotChanged(int slot, const Value& value) override;
+    void OnListChanged(const ListChange& change) override;
+
+    size_t ItemCount() const override { return modelCount_; }
+    RefPtr ItemAt(size_t index) const override;
+    void OnSelectionChanged() override;
+
+    // Test hooks: where the window is, how much there is to scroll, and which
+    // model rows are realized.
+    float ScrollOffset() const { return offset_; }
+    float MaxScroll() const { return maxScroll_; }
+    float ContentHeight() const { return virt_.ContentExtent(); }
+    size_t RealizedFirst() const { return realizedFirst_; }
+    size_t RealizedCount() const { return itemWidgets_.size(); }
+
+protected:
+    void PaintChildrenAt(PaintCtx& ctx, const ThemePalette& palette, const Point& shift) override;
+    float ScrollShiftForPointers() const override { return offset_; }
+
+private:
+    // Sizes one row for the prefix index. A lambda-shaped adapter keeps the model
+    // lookup (`RowHeight`) in one place instead of copying it into the virtualizer.
+    struct RowExtents final : IItemExtentProvider {
+        const VariableList* owner = nullptr;
+        float ItemExtent(size_t index) const override;
+    };
+
+    void SubscribeSource();
+    void UnsubscribeSource();
+    void RebuildRows();
+    // Recomputes the prefix sums. Called whenever the model or a row height changes.
+    void RebuildOffsets();
+    // Makes the realized rows exactly the model range [first, last).
+    void SetWindow(size_t first, size_t last);
+    void UpdateWindow();
+    void ClampScroll();
+    WidgetPtr CreateRowWidget(size_t index);
+    // Rows that scrolled out are kept here instead of being destroyed: instantiating
+    // the template again is the expensive half of realizing a row, and re-pointing an
+    // existing one at another item only costs a DataContext + rebind.
+    WidgetPtr TakePooledRow();
+    void RecycleRows(bool keepForReuse);
+    float HeightOf(size_t index) const;
+    float RowTop(size_t index) const;
+    Rect ViewportRect() const;
+    Rect ScrollbarTrack() const;
+    float ScrollbarThumbHeight() const;
+    float ScrollbarThumbTop() const;
+    void ScrollTo(float offset);
+    void ScrollIntoView(int index);
+
+    ObservableListBase* list_ = nullptr;
+    RefPtr listRef_;
+    std::shared_ptr<DataTemplate> template_;
+    std::vector<WidgetPtr> itemWidgets_;
+    // Reusable row widgets. Capped: a pool is there to avoid re-instantiating the
+    // rows a scroll is about to bring back, not to keep a model-sized cache alive.
+    std::vector<WidgetPtr> pooled_;
+    // Prefix sum + window arithmetic for the row heights (core/Virtualization.h).
+    Virtualizer virt_;
+    size_t realizedFirst_ = 0;
+    size_t modelCount_ = 0;
+    float itemHeight_ = 26.0f;
+    float offset_ = 0;
+    float maxScroll_ = 0;
+    float viewportH_ = 0;
+    bool virtualized_ = false;
+    ITextService* text_ = nullptr;
+    int slotItems_ = -1;
+    int slotTemplate_ = -1;
 };
 
 // ---------------------------------------------------------------------------
@@ -1103,7 +1307,17 @@ public:
     std::wstring TreeTitle() const override { return Title.Get(); }
     std::vector<std::shared_ptr<ITreeItem>> TreeChildren() const override;
     bool TreeExpanded() const override { return IsExpanded.Get(); }
-    void SetTreeExpanded(bool expanded) override { IsExpanded.Set(expanded); }
+    void SetTreeExpanded(bool expanded) override {
+        if (IsExpanded.Get() == expanded) return;
+        IsExpanded.Set(expanded);
+        // Expansion is model state: the tree that shows this node has no idea it
+        // happened. This counter is how TreeView knows its flattening is stale
+        // without subscribing to every node (see TreeView::LayoutCacheUsable).
+        ++ExpansionEpoch;
+    }
+
+    // Bumped by every expansion flip anywhere. Monotonic, process-wide.
+    static inline uint64_t ExpansionEpoch = 1;
 
     const std::vector<std::shared_ptr<TreeNode>>& Nodes() const { return children_; }
 
@@ -1162,6 +1376,9 @@ private:
     void PublishState();
     void SelectRow(size_t row);
     bool ToggleAt(const Point& local);
+    // The flattened rows are derived from model state, so the measure cache has to be
+    // told when a node was expanded or collapsed behind the control's back.
+    bool LayoutCacheUsable() const override { return flattenedAt_ == TreeNode::ExpansionEpoch; }
 
     ObservableListBase* list_ = nullptr;
     RefPtr listRef_;
@@ -1175,6 +1392,8 @@ private:
     float maxScroll_ = 0;
     float viewportH_ = 0;
     bool bounded_ = false;
+    // TreeNode::ExpansionEpoch as of the last Rebuild(): differs means stale rows.
+    uint64_t flattenedAt_ = 0;
     int slotItems_ = -1;
     int slotSelected_ = -1;
     int slotOffset_ = -1;
@@ -1247,6 +1466,8 @@ public:
     void OnSlotChanged(int slot, const Value& value) override;
     void OnPointerDown(const Point& local) override;
     void OnPointerUp(const Point& local) override;
+    void OnPointerMove(const Point& local) override;
+    void OnPointerLeave() override;
 
     size_t ItemCount() const override;
     RefPtr ItemAt(size_t index) const override;
@@ -1295,6 +1516,16 @@ private:
     // Measured widths, recomputed on layout so hit testing matches painting.
     std::vector<float> tabWidths_;
     float stripScroll_ = 0.0f;
+
+    // Which tab (or the + button) the pointer is over. The skins that show a hover
+    // surface need it; tracking it here rather than in the paint path keeps one
+    // hit-test geometry (TabBounds) for both input and drawing.
+    int slotTabStyle_ = -1;
+    int hoverTab_ = -1;
+    bool hoverAdd_ = false;
+    // 0 Card, 1 Segmented, 2 Obsidian. Clamped, so a typo in a binding degrades to
+    // the original look instead of drawing nothing.
+    int TabStyleKind() const;
     float contentTop_ = 0.0f;
 };
 
