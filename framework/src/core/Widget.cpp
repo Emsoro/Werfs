@@ -322,7 +322,12 @@ Size Widget::MeasureCached(const Size& available) {
 }
 
 void Widget::ArrangeCached(const Rect& finalRect) {
-    const bool clean = arranged_ && arrangedAt_ >= dirtiedAt_ &&
+    // The cache is skipped for BOTH phases when the control says its layout reads
+    // model state directly. Honouring the escape hatch only in MeasureCached was a
+    // real bug: a page that positions its regions from its ViewModel (a sidebar
+    // toggle, a find strip that opens) re-measured every frame but was then handed
+    // back its stale arrangement, so the toggle changed state and nothing moved.
+    const bool clean = LayoutCacheUsable() && arranged_ && arrangedAt_ >= dirtiedAt_ &&
                        finalRect.x == arrangedRect_.x && finalRect.y == arrangedRect_.y &&
                        finalRect.w == arrangedRect_.w && finalRect.h == arrangedRect_.h;
     if (clean) return;

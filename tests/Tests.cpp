@@ -1349,6 +1349,41 @@ TEST("layout: idle frame arranges nothing, a change re-arranges only its path") 
     CHECK_EQ(second->arranges, 2);
 }
 
+TEST("layout: a model-driven control is re-arranged even when the epoch is clean") {
+    // Regression: the escape hatch (LayoutCacheUsable) only applied to Measure, so a
+    // page that positions its children from its ViewModel -- the usual "manual layout"
+    // root -- was re-measured every frame and then handed its stale arrangement. A
+    // sidebar toggle changed state and nothing moved.
+    struct Model final : Widget {
+        void OnPaint(PaintCtx&, const ThemePalette&) override {}
+        bool LayoutCacheUsable() const override { return false; }
+        Size Measure(const Size&) override {
+            desired_ = Size{100, 100};
+            return desired_;
+        }
+        void Arrange(const Rect& r) override {
+            ++arranges;
+            Widget::Arrange(open ? Rect{r.x, r.y, 40, r.h} : Rect{r.x, r.y, 0, r.h});
+        }
+        bool open = true;
+        int arranges = 0;
+    };
+    auto page = std::make_shared<Model>();
+    page->BindType(TypeRegistry::Instance().Find("wui/Page"));
+
+    page->ForceLayout(Size{200, 100});
+    CHECK_EQ(page->arranges, 1);
+
+    // The model flips without any widget being invalidated: the host only repaints.
+    page->open = false;
+    page->ForceLayout(Size{200, 100});
+    CHECK_EQ(page->arranges, 2);
+
+    // The same frame again is still a full pass, because the control said so.
+    page->ForceLayout(Size{200, 100});
+    CHECK_EQ(page->arranges, 3);
+}
+
 TEST("virtualizer: prefix offsets, index lookup and window overscan") {
     // The index is what makes a variable-height list O(log n) instead of O(n): every
     // question below is answered without touching the model.

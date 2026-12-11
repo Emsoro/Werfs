@@ -123,8 +123,10 @@ public:
     void ArrangeCached(const Rect& finalRect);
     // Escape hatch for a control whose layout depends on MODEL state that changes
     // without going through Invalidate() -- a tree node's IsExpanded is a property of
-    // the node, not of the control. Returning false forces a re-measure even when the
-    // epoch says otherwise. Default: the epoch is sufficient.
+    // the node, not of the control. Returning false forces a re-measure AND a
+    // re-arrange even when the epoch says otherwise: a page that places its regions
+    // from its ViewModel would otherwise keep a stale arrangement forever. Default:
+    // the epoch is sufficient.
     virtual bool LayoutCacheUsable() const { return true; }
     const Rect& Bounds() const { return bounds_; }
     const Size& DesiredSize() const { return desired_; }
