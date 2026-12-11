@@ -41,6 +41,10 @@ struct PopupMenuItem {
     std::wstring hint;    // accelerator text, e.g. "Ctrl+S"; display only
     std::string icon;     // short glyph, drawn as text (no icon font yet)
     RefPtr command;       // ICommand for Kind::Command
+    // Framework-owned action, for a row that has no ICommand: the tab strip's
+    // "close this tab" knows an index, not a command, and asking the page to build a
+    // command per index would be worse. `command` wins when both are set.
+    std::function<void()> invoke;
     std::vector<PopupMenuItem> children; // Kind::Submenu
     bool checked = false;  // Kind::Toggle
     bool enabled = true;

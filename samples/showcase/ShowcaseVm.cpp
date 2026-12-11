@@ -10,6 +10,14 @@ ShowcaseVm::ShowcaseVm() {
     CloseCommand.Set(std::make_shared<wui::RelayCommand>([this] { CloseWindow(); }));
     OpenDialogCommand.Set(std::make_shared<wui::RelayCommand>([this] { OpenDialog(); }));
     CycleTabStyleCommand.Set(std::make_shared<wui::RelayCommand>([this] { CycleTabStyle(); }));
+    AddTabCommand.Set(std::make_shared<wui::RelayCommand>([this] { AddTab(); }));
+    // Right-click selects the tab before opening the menu, so "the selected tab" is
+    // exactly the row the pointer was over -- the commands need no argument.
+    CloseOthersCommand.Set(std::make_shared<wui::RelayCommand>(
+        [this] { CloseOthers(ActiveIndex.Get()); }));
+    CloseRightCommand.Set(std::make_shared<wui::RelayCommand>(
+        [this] { CloseRight(ActiveIndex.Get()); }));
+    CloseAllCommand.Set(std::make_shared<wui::RelayCommand>([this] { CloseAll(); }));
 
     Make("MinimizeCommand", MinimizeCommand);
     Make("MaximizeCommand", MaximizeCommand);
@@ -33,10 +41,16 @@ ShowcaseVm::ShowcaseVm() {
     Make("StatusText", StatusText);
     Make("TabStyleIndex", TabStyleIndex);
     Make("TabStyleLabel", TabStyleLabel);
+    Make("TabCloseRequested", TabCloseRequested);
+    Make("AddTabCommand", AddTabCommand);
+    Make("CloseOthersCommand", CloseOthersCommand);
+    Make("CloseRightCommand", CloseRightCommand);
+    Make("CloseAllCommand", CloseAllCommand);
 
     ExplorerWidth.Subscribe(&widthSync_);
     SelectedNode.Subscribe(&nodeSync_);
     ActiveIndex.Subscribe(&tabSync_);
+    TabCloseRequested.Subscribe(&tabCloseSync_);
     SelectedRowIndex.Subscribe(&rowSync_);
     DialogResult.Subscribe(&dialogSync_);
 
@@ -59,6 +73,7 @@ ShowcaseVm::~ShowcaseVm() {
     ExplorerWidth.Unsubscribe(&widthSync_);
     SelectedNode.Unsubscribe(&nodeSync_);
     ActiveIndex.Unsubscribe(&tabSync_);
+    TabCloseRequested.Unsubscribe(&tabCloseSync_);
     SelectedRowIndex.Unsubscribe(&rowSync_);
     DialogResult.Unsubscribe(&dialogSync_);
 }
@@ -94,6 +109,60 @@ void ShowcaseVm::CycleTabStyle() {
     const int next = (TabStyleIndex.Get() + 1) % 3;
     TabStyleIndex.Set(next);
     TabStyleLabel.Set(std::wstring(L"Tab style: ") + kNames[next]);
+    ComposeStatus();
+}
+
+// ---------------------------------------------------------------------------
+// Tab strip
+// ---------------------------------------------------------------------------
+void ShowcaseVm::SyncTabClose() {
+    const int index = TabCloseRequested.Get();
+    if (index < 0) return; // the control's own reset, not a request
+    CloseTabAt(index);
+}
+
+void ShowcaseVm::AddTab() {
+    if (!tabs_) return;
+    auto tab = std::make_shared<wui::TabEntryModel>();
+    tab->SetTitle(L"Tab " + std::to_wstring(tabs_->Count() + 1));
+    tab->SetClosable(true);
+    tabs_->Add(tab);
+    ActiveIndex.Set(static_cast<int>(tabs_->Count()) - 1);
+    ComposeStatus();
+}
+
+void ShowcaseVm::CloseTabAt(int index) {
+    if (!tabs_ || index < 0 || static_cast<size_t>(index) >= tabs_->Count()) return;
+    tabs_->RemoveAt(static_cast<size_t>(index));
+    // The strip clamps its own selection, but ActiveIndex is the single source of
+    // truth here, so it has to follow or the status line and the page would disagree.
+    const int last = static_cast<int>(tabs_->Count()) - 1;
+    if (ActiveIndex.Get() > last) ActiveIndex.Set(std::max(0, last));
+    ComposeStatus();
+}
+
+void ShowcaseVm::CloseOthers(int keep) {
+    if (!tabs_ || tabs_->Count() <= 1) return;
+    if (keep < 0 || static_cast<size_t>(keep) >= tabs_->Count()) return;
+    for (size_t i = tabs_->Count(); i-- > 0;) {
+        if (static_cast<int>(i) != keep) tabs_->RemoveAt(i);
+    }
+    // Everything before `keep` is gone, so it is now the first tab.
+    ActiveIndex.Set(0);
+    ComposeStatus();
+}
+
+void ShowcaseVm::CloseRight(int from) {
+    if (!tabs_ || from < 0) return;
+    while (tabs_->Count() > static_cast<size_t>(from) + 1) tabs_->RemoveAt(tabs_->Count() - 1);
+    if (ActiveIndex.Get() > from) ActiveIndex.Set(from);
+    ComposeStatus();
+}
+
+void ShowcaseVm::CloseAll() {
+    if (!tabs_) return;
+    while (tabs_->Count() > 0) tabs_->RemoveAt(tabs_->Count() - 1);
+    ActiveIndex.Set(-1);
     ComposeStatus();
 }
 
@@ -193,9 +262,10 @@ void ShowcaseVm::SeedTabs() {
     auto add = [this](const wchar_t* title) {
         auto tab = std::make_shared<wui::TabEntryModel>();
         tab->SetTitle(title);
-        // Nothing to save, so no × on the strip: a close button that is always
-        // refused is worse than none.
-        tab->SetClosable(false);
+        // Closable, because the + button can bring one back: the right-click menu and
+        // the strip's × are the point of this page, and a close that cannot happen is
+        // a poor demonstration.
+        tab->SetClosable(true);
         tabs_->Add(tab);
     };
     add(L"Rich text");

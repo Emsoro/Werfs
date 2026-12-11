@@ -1468,6 +1468,7 @@ public:
     void OnPointerUp(const Point& local) override;
     void OnPointerMove(const Point& local) override;
     void OnPointerLeave() override;
+    bool OnContextMenuRequest(const Point& local) override;
 
     size_t ItemCount() const override;
     RefPtr ItemAt(size_t index) const override;
@@ -1516,6 +1517,20 @@ private:
     // Measured widths, recomputed on layout so hit testing matches painting.
     std::vector<float> tabWidths_;
     float stripScroll_ = 0.0f;
+    // Width the cache above was computed for. The strip shrinks its tabs when they do
+    // not fit, so a resize has to invalidate the cache even though the count did not
+    // change.
+    float widthsFor_ = -1.0f;
+
+    // Right-click menu. The layer is owned here (a menu is transient and must not join
+    // the layout); `retiredLayer_` keeps the old one alive for one beat because a
+    // click on an item closes the layer from inside its own event handler.
+    std::unique_ptr<OverlayLayer> ownedLayer_;
+    std::unique_ptr<OverlayLayer> retiredLayer_;
+    int slotCloseOthers_ = -1;
+    int slotCloseRight_ = -1;
+    int slotCloseAll_ = -1;
+    void ShowContextMenu(int index, const Point& anchor);
 
     // Which tab (or the + button) the pointer is over. The skins that show a hover
     // surface need it; tracking it here rather than in the paint path keeps one

@@ -1102,6 +1102,29 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
         return false;
     }
 
+    case WM_CONTEXTMENU: {
+        // Windows sends this on right-button release (and on the keyboard menu key,
+        // with (-1,-1) instead of a point). An open overlay owns the pointer, so a
+        // right-click while a menu is showing must not stack a second one.
+        if (CurrentOverlay()) {
+            out = 0;
+            return true;
+        }
+        POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (pt.x == -1 && pt.y == -1) return false; // keyboard: no point to hit-test
+        ScreenToClient(hwnd, &pt);
+        // Walk up from the deepest hit until someone claims it: a tab strip owns the
+        // menu even when the click landed on the title text inside a tab.
+        for (Widget* w = Hit(pt.x, pt.y); w != nullptr; w = w->Parent()) {
+            if (w->OnContextMenuRequest(w->ToLocal(LocalPoint(pt.x, pt.y)))) {
+                InvalidateRect(hwnd, nullptr, FALSE);
+                out = 0;
+                return true;
+            }
+        }
+        return false;
+    }
+
     case WM_IME_STARTCOMPOSITION:
         if (ime) ime->Start();
         out = 0;

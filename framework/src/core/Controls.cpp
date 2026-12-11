@@ -4067,6 +4067,10 @@ constexpr float kCloseSize = 14.0f;
 constexpr float kDirtyDot = 6.0f;
 constexpr float kStripGap = 2.0f;
 constexpr float kAddWidth = 32.0f;
+// Shrink-to-fit floor: below this a tab is unreadable, so the strip stops shrinking
+// and the titles ellipsize instead.
+constexpr float kMinTabWidth = 64.0f;
+constexpr float kMinTabScale = 0.6f;
 } // namespace
 
 TabView::TabView() {
@@ -4077,6 +4081,9 @@ TabView::TabView() {
     slotSelectedItem_ = SlotOf("SelectedItem");
     slotCloseRequested_ = SlotOf("CloseRequested");
     slotTabStyle_ = SlotOf("TabStyle");
+    slotCloseOthers_ = SlotOf("CloseOthersCommand");
+    slotCloseRight_ = SlotOf("CloseRightCommand");
+    slotCloseAll_ = SlotOf("CloseAllCommand");
 }
 
 TabView::~TabView() { UnsubscribeSource(); }
@@ -4155,10 +4162,29 @@ float TabView::TabWidthFor(size_t index) {
 
 void TabView::EnsureTabWidths() {
     const size_t count = ItemCount();
-    if (tabWidths_.size() != count) {
-        tabWidths_.resize(count);
-        for (size_t i = 0; i < count; ++i) tabWidths_[i] = TabWidthFor(i);
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    // The strip has to leave room for the + button and for the gaps it draws.
+    const float available = std::max(0.0f, bounds_.w - margin.H()) - kAddWidth - kStripGap;
+    if (tabWidths_.size() == count && widthsFor_ == available) return;
+
+    tabWidths_.assign(count, 0.0f);
+    float natural = 0.0f;
+    for (size_t i = 0; i < count; ++i) {
+        tabWidths_[i] = TabWidthFor(i);
+        natural += tabWidths_[i];
     }
+    // Shrink to fit. Without this a strip of long document names ran past the window
+    // and hid the tabs on the right -- with no scrollbar to say so. Proportional, down
+    // to a floor; past the floor the titles ellipsize instead of the tabs going blank.
+    if (available > 0.0f && count > 0 && natural > 0.0f) {
+        const float gaps = kStripGap * static_cast<float>(count - 1);
+        const float budget = std::max(0.0f, available - gaps);
+        if (natural > budget) {
+            const float scale = std::max(kMinTabScale, budget / natural);
+            for (auto& w : tabWidths_) w = std::max(kMinTabWidth, w * scale);
+        }
+    }
+    widthsFor_ = available;
 }
 
 Rect TabView::TabBounds(size_t index) {
@@ -4386,8 +4412,12 @@ void TabView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
         }
         float textX = tab.x + kTabPadding;
         if (text) {
-            const Size m = text->Measure(title, 13.0f, weight);
-            ctx.DrawText(title, Rect{textX, tab.y, m.w, tab.h},
+            // The tab's width is fixed by the layout, so a long document name has to
+            // lose characters rather than run over the close button or the next tab.
+            const float room = std::max(0.0f, tab.w - kTabPadding - kCloseSize - kStripGap);
+            const std::wstring shown = TrimToWidth(title, text, 13.0f, weight, room, L"");
+            const Size m = text->Measure(shown, 13.0f, weight);
+            ctx.DrawText(shown, Rect{textX, tab.y, m.w, tab.h},
                          active ? textPrimary : textSecondary, 13.0f, weight, TextAlign::Left);
             textX += m.w + 6.0f;
         }
@@ -4542,6 +4572,68 @@ void TabView::OnPointerLeave() {
     hoverTab_ = -1;
     hoverAdd_ = false;
     Invalidate(AffectsRender);
+}
+
+void TabView::ShowContextMenu(int index, const Point& anchor) {
+    const size_t count = ItemCount();
+
+    std::vector<PopupMenuItem> items;
+    // "Close" needs no page-side command: it goes through the CloseRequested channel
+    // the page already handles for the ×, so a page that only wired that up still gets
+    // a useful menu.
+    PopupMenuItem close;
+    close.text = L"Close";
+    if (auto entry = std::dynamic_pointer_cast<TabEntryModel>(ItemAt(static_cast<size_t>(index))))
+        close.enabled = entry->IsClosable();
+    close.invoke = [this, index] { RequestClose(static_cast<size_t>(index)); };
+    items.push_back(std::move(close));
+
+    // The bulk actions are the page's decision (unsaved work in any of those tabs is
+    // data loss), so they are commands the page binds. An unbound command means the
+    // row is not offered at all rather than offered and doing nothing.
+    const auto addCommand = [&](int slot, const wchar_t* text, bool applicable) {
+        if (slot < 0 || !applicable) return;
+        RefPtr command = Get<RefPtr>(slot);
+        if (!command) return;
+        PopupMenuItem item;
+        item.text = text;
+        item.command = std::move(command);
+        items.push_back(std::move(item));
+    };
+    addCommand(slotCloseOthers_, L"Close others", count > 1);
+    addCommand(slotCloseRight_, L"Close to the right", static_cast<size_t>(index) + 1 < count);
+    addCommand(slotCloseAll_, L"Close all", count > 0);
+
+    retiredLayer_.reset();
+    ownedLayer_ = MakeMenuLayer(std::move(items), anchor, [this] {
+        if (!ownedLayer_) return;
+        if (Widget* r = Root(); r != nullptr && r->Overlay() == ownedLayer_.get())
+            r->SetOverlay(nullptr);
+        // This runs from inside the layer's own event handling, so the object has to
+        // survive the call: hand it to the retired slot, which the next open clears.
+        retiredLayer_ = std::move(ownedLayer_);
+    });
+    if (!ownedLayer_) return;
+    SetOverlay(ownedLayer_.get());
+    Invalidate(AffectsRender);
+}
+
+bool TabView::OnContextMenuRequest(const Point& local) {
+    EnsureTabWidths();
+    if (local.y < bounds_.y || local.y >= bounds_.y + kTabHeight) return false;
+    int index = -1;
+    for (size_t i = 0; i < tabWidths_.size(); ++i) {
+        if (TabBounds(i).Contains(local)) {
+            index = static_cast<int>(i);
+            break;
+        }
+    }
+    if (index < 0) return false;
+    // Right-click selects first, like every tab strip: the bulk commands act on the
+    // selection, so the page's ViewModel needs no "which tab" argument.
+    SetSelectedIndex(index);
+    ShowContextMenu(index, ToWindow(local));
+    return true;
 }
 
 void TabView::OnPointerDown(const Point& local) {

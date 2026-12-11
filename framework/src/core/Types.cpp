@@ -367,6 +367,16 @@ void TypeRegistry::RegisterBuiltins() {
         //   1 Segmented pill row; the active pill is the raised surface
         //   2 Obsidian  flat strip, the active tab merges into the content below
         t->EnumProp("TabStyle", {"Card", "Segmented", "Obsidian"}, 0, AffectsRender);
+        // Right-click policies. The strip knows WHICH tab was clicked; only the page
+        // can decide whether a bulk close is safe, so the three bulk actions are
+        // commands the page binds. The single "close" row needs no command: it goes
+        // through CloseRequested above, which every page already handles.
+        t->Prop("CloseOthersCommand", VType::Ref, Value::Null(), AffectsRender,
+                BindingMode::OneWay);
+        t->Prop("CloseRightCommand", VType::Ref, Value::Null(), AffectsRender,
+                BindingMode::OneWay);
+        t->Prop("CloseAllCommand", VType::Ref, Value::Null(), AffectsRender,
+                BindingMode::OneWay);
         add(t);
     }
     {

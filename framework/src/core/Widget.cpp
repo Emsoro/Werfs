@@ -534,6 +534,10 @@ void Widget::OnPointerMove(const Point&) {}
 bool Widget::OnKeyDown(int) { return false; }
 bool Widget::OnChar(wchar_t) { return false; }
 
+// Default: no menu. The host walks up the parents itself (see AppWindow's
+// WM_CONTEXTMENU), so a control only answers for pixels it owns.
+bool Widget::OnContextMenuRequest(const Point&) { return false; }
+
 // Default: bubble the wheel to the parent, so a nested control inside a
 // ScrollViewer still scrolls the page.
 bool Widget::OnPointerWheel(float deltaLines) {

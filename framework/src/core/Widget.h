@@ -157,6 +157,15 @@ public:
     // Ctrl/Shift keep their existing one-argument override.
     virtual bool OnKeyDown(int vk, int /*modifiers*/) { return OnKeyDown(vk); }
     virtual bool OnChar(wchar_t ch);
+    // Right-click at a point in this widget's local space. Return true to consume it
+    // (typically by opening an overlay); the host then walks up to the parent only
+    // while every ancestor answers false, so a menu belongs to the control that owns
+    // the pixels, not to the label painted inside it.
+    //
+    // Named "Request" on purpose: an app that already routes the Windows message
+    // itself declares `void OnContextMenu(const Point&)`, and an accidental override
+    // with a different return type is a compile error in every one of them.
+    virtual bool OnContextMenuRequest(const Point& local);
     // Wheel input, in "line" units (one notch = 3 lines by convention here).
     // Returns true when the widget consumed it, so the caller can stop walking
     // up the tree. Default: bubble to the parent.

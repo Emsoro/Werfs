@@ -103,6 +103,11 @@
       <TabView Grid.Column="2" ItemsSource="{Binding Documents}"
                SelectedIndex="{Binding ActiveIndex, Mode=TwoWay}"
                TabStyle="{Binding TabStyleIndex}"
+               CloseRequested="{Binding TabCloseRequested, Mode=TwoWay}"
+               AddCommand="{Binding AddTabCommand}"
+               CloseOthersCommand="{Binding CloseOthersCommand}"
+               CloseRightCommand="{Binding CloseRightCommand}"
+               CloseAllCommand="{Binding CloseAllCommand}"
                Background="AppBackground" Padding="0">
 
         <!-- ---------- Tab 1: RichText ---------- -->

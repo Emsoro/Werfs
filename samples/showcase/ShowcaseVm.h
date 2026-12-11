@@ -84,6 +84,18 @@ public:
     // colours the page would have to restate.
     void CycleTabStyle();
 
+    // --- tab strip intents --------------------------------------------------
+    //
+    // The strip reports WHAT the user asked for; this ViewModel decides whether it is
+    // safe. "Close" travels through CloseRequested (the control resets it to -1); the
+    // three bulk actions are commands, because only the page can say what a bulk close
+    // means for work that has not been saved.
+    void AddTab();
+    void CloseTabAt(int index);
+    void CloseOthers(int keep);
+    void CloseRight(int from);
+    void CloseAll();
+
     void OnSourceChanged(const wui::Value& value) override;
 
     // --- properties ---------------------------------------------------------
@@ -119,6 +131,14 @@ public:
     wui::ObservableProperty<std::wstring> TabStyleLabel{"TabStyleLabel"};
     wui::ObservableProperty<wui::RefPtr> CycleTabStyleCommand{"CycleTabStyleCommand"};
 
+    // Tab strip: two-way close request plus the add/bulk-close commands the strip's
+    // + button and right-click menu invoke.
+    wui::ObservableProperty<int> TabCloseRequested{"TabCloseRequested", -1};
+    wui::ObservableProperty<wui::RefPtr> AddTabCommand{"AddTabCommand"};
+    wui::ObservableProperty<wui::RefPtr> CloseOthersCommand{"CloseOthersCommand"};
+    wui::ObservableProperty<wui::RefPtr> CloseRightCommand{"CloseRightCommand"};
+    wui::ObservableProperty<wui::RefPtr> CloseAllCommand{"CloseAllCommand"};
+
 private:
     // One observer per property group. IPropertyObserver::OnSourceChanged carries
     // no identity, so the only way to know WHICH property changed is to subscribe a
@@ -137,6 +157,10 @@ private:
     void SyncWidth();
     void SyncNode();
     void SyncTab();
+    // Reads the strip's close request and performs it. The control resets the slot to
+    // -1 itself, so only the non-negative edge is a request.
+    void SyncTabClose();
+
     void SyncRow();
     void SyncDialog();
     // Rewrites the status line from whatever the properties currently say.
@@ -145,6 +169,7 @@ private:
     Callback widthSync_{[this] { SyncWidth(); }};
     Callback nodeSync_{[this] { SyncNode(); }};
     Callback tabSync_{[this] { SyncTab(); }};
+    Callback tabCloseSync_{[this] { SyncTabClose(); }};
     Callback rowSync_{[this] { SyncRow(); }};
     Callback dialogSync_{[this] { SyncDialog(); }};
 

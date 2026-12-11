@@ -17,16 +17,18 @@ namespace wui {
 bool PopupMenuItem::CanInvoke() const {
     if (kind != Kind::Command && kind != Kind::Toggle) return false;
     if (!enabled) return false;
-    if (!command) return false;
+    if (!command) return invoke != nullptr;
     auto* cmd = dynamic_cast<ICommand*>(command.get());
     return cmd != nullptr && cmd->CanExecute();
 }
 
 void PopupMenuItem::Invoke() const {
-    if (!command) return;
-    if (auto* cmd = dynamic_cast<ICommand*>(command.get())) {
-        if (cmd->CanExecute()) cmd->Execute();
+    if (!CanInvoke()) return;
+    if (!command) {
+        if (invoke) invoke();
+        return;
     }
+    if (auto* cmd = dynamic_cast<ICommand*>(command.get())) cmd->Execute();
 }
 
 void RefreshMenuEnabled(std::vector<PopupMenuItem>& items) {

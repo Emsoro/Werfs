@@ -12,6 +12,7 @@
 #include "FileDialog.h"
 #include "Image.h"
 #include "Mvvm.h"
+#include "Overlay.h"
 #include "Resources.h"
 #include "SoftwareRender.h"
 #include "StyleTriggers.h"
@@ -6139,6 +6140,69 @@ TEST("tabview: adding and removing items keeps the selection valid") {
     f.root->ForceLayout(Size{600, 400});
     CHECK(f.tabs->ItemCount() == 2);
     CHECK(f.tabs->SelectedIndex() == 1);
+}
+
+TEST("tabview: right-click selects the tab and installs a menu layer") {
+    TabFixture f(3);
+    CHECK(f.tabs != nullptr);
+    if (!f.tabs) return;
+    f.tabs->SetSelectedIndex(0);
+
+    const Rect t1 = f.tabs->TabBounds(1);
+    const Point inside{t1.x + t1.w * 0.5f, t1.y + t1.h * 0.5f};
+    CHECK(f.tabs->OnContextMenuRequest(inside));
+    // Right-click selects first: the bulk commands act on the selection, so the page
+    // never has to learn which tab the pointer was over.
+    CHECK(f.tabs->SelectedIndex() == 1);
+    OverlayLayer* layer = f.root->Overlay();
+    CHECK(layer != nullptr);
+    if (!layer) return;
+    CHECK(layer->Active());
+
+    // A light-dismiss menu closes on an outside press; the strip must let go of its
+    // pointer when that happens, or the next repaint would draw a dead layer.
+    layer->OnPointerDown(Point{-500.0f, -500.0f});
+    CHECK(!layer->Active());
+    CHECK(f.root->Overlay() == nullptr);
+
+    // Outside the strip there is no menu to offer.
+    CHECK(!f.tabs->OnContextMenuRequest(Point{t1.x, f.tabs->StripBounds().y + 120.0f}));
+}
+
+TEST("tabview: a strip that does not fit shrinks its tabs instead of overflowing") {
+    // Eight natural-width tabs in a 600 DIP strip: without shrinking the last one ran
+    // past the window edge, where nothing could reach it.
+    TabFixture f(8);
+    CHECK(f.tabs != nullptr);
+    if (!f.tabs) return;
+    const Rect strip = f.tabs->StripBounds();
+    float rightmost = 0.0f;
+    for (size_t i = 0; i < f.tabs->ItemCount(); ++i) {
+        const Rect tab = f.tabs->TabBounds(i);
+        CHECK(tab.x >= strip.x - 0.5f);
+        CHECK(tab.w > 0.0f);
+        rightmost = std::max(rightmost, tab.x + tab.w);
+    }
+    // Everything, including the + button, has to stay inside the strip.
+    CHECK(rightmost + 0.5f <= strip.x + strip.w);
+    CHECK(f.tabs->AddButtonBounds().x + f.tabs->AddButtonBounds().w <= strip.x + strip.w + 0.5f);
+}
+
+TEST("menu: an item with only a lambda is invokable") {
+    // Framework-owned rows (the tab strip's "Close") know an index, not a command, so
+    // a menu item has to be able to carry a plain action.
+    int calls = 0;
+    wui::PopupMenuItem item;
+    item.text = L"Close";
+    item.invoke = [&calls] { ++calls; };
+    CHECK(item.CanInvoke());
+    item.Invoke();
+    CHECK_EQ(calls, 1);
+
+    item.enabled = false;
+    CHECK(!item.CanInvoke());
+    item.Invoke();
+    CHECK_EQ(calls, 1);
 }
 
 TEST("tabview: titles come from the model, not a placeholder") {
