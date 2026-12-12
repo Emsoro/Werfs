@@ -11,10 +11,12 @@
 // page that re-implemented them would get them subtly wrong.
 #include "ShowcaseVm.h"
 
+#include "Navigation.h"
 #include "SampleHost.h"
 #include "ShowcaseResource.h" // IDR_WAML_SHOWCASE
 #include "Widget.h"          // Widget::HitTest / Focusable, for the drag-strip test
 
+#include <filesystem>
 #include <memory>
 
 namespace {
@@ -24,6 +26,8 @@ namespace {
 // by the Grid, so a hand-maintained rectangle table would go stale on the first
 // resize.
 wui::Widget* g_root = nullptr;
+// The ViewModel, so the panes wired in onRootCreated can report into the status line.
+std::shared_ptr<sample::ShowcaseVm> g_vm;
 
 // True where the strip should behave like a title bar.
 //
@@ -37,8 +41,35 @@ bool TitleBarDragArea(const wui::Point& point) {
 }
 
 std::shared_ptr<wui::RefObject> MakeViewModel() {
-    auto vm = std::make_shared<sample::ShowcaseVm>();
-    return std::static_pointer_cast<wui::RefObject>(vm);
+    g_vm = std::make_shared<sample::ShowcaseVm>();
+    return std::static_pointer_cast<wui::RefObject>(g_vm);
+}
+
+// Wires the two navigation panes. Both are model-backed, so this is the only place
+// that knows what they show: the file tree points at the repository, the outline at a
+// fixed list of the sections this page has (a real editor would feed it its headings).
+void WireNavigationPanes(wui::Widget* root) {
+    if (!root) return;
+    if (auto* files = dynamic_cast<wui::FileTreeView*>(root->FindByName("Files"))) {
+        files->Model()->SetExtensions({L"waml", L"h", L"cpp"});
+        std::error_code ec;
+        const std::wstring cwd = std::filesystem::current_path(ec).wstring();
+        files->SetRoot(ec ? std::wstring() : cwd);
+        files->OnOpen = [](const std::wstring& path) {
+            if (g_vm) g_vm->StatusText.Set(L"filetree: opened " + path);
+        };
+    }
+    if (auto* outline = dynamic_cast<wui::OutlineView*>(root->FindByName("Outline"))) {
+        outline->SetEntries({{L"1. Page-drawn title bar", 0, 0},
+                             {L"2. Explorer, splitter, tabs", 0, 1},
+                             {L"RichText — one paragraph", 1, 2},
+                             {L"VariableList — row heights", 1, 3},
+                             {L"Dialogs and navigation", 1, 4},
+                             {L"3. Status strip", 0, 5}});
+        outline->OnJump = [](size_t line) {
+            if (g_vm) g_vm->StatusText.Set(L"outline: jumped to section " + std::to_wstring(line));
+        };
+    }
 }
 
 } // namespace
@@ -59,7 +90,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     options.borderless = true;
     options.titleBarHeightDip = 38.0f;
     options.titleBarDragTest = &TitleBarDragArea;
-    options.onRootCreated = [](wui::Widget* root) { g_root = root; };
+    options.onRootCreated = [](wui::Widget* root) {
+        g_root = root;
+        WireNavigationPanes(root);
+    };
 
     // Remember the window rectangle between runs. LOCALAPPDATA rather than the
     // build directory: a sample launched from a build tree must not write next to

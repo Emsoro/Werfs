@@ -118,6 +118,7 @@ int RunInternal(HINSTANCE instance, const HostOptions& options, std::shared_ptr<
     if (selfTest) std::printf("system dpi=%.0f, scale=%.2f\n", g_window->Scale() * 96.0f,
                               g_window->Scale());
     if (!g_window->Ok()) return FailStartup(selfTest, g_window->LastError());
+    if (options.onWindowReady) options.onWindowReady(*g_window);
 
     // Markup delivery: an explicit option wins, then a command-line path, then the
     // build configuration. The Python sample needs the first branch: in

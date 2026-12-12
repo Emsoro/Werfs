@@ -43,6 +43,7 @@
 #include "Core.h"
 
 namespace wui {
+class AppWindow;
 class Widget;
 } // namespace wui
 
@@ -127,6 +128,11 @@ struct HostOptions {
     // a second WAML document with a different ViewModel use this hook to attach
     // it to a named ContentHost; the host remains the only owner of the root.
     std::function<void(wui::Widget*)> onRootCreated;
+
+    // Called once after the window exists and before markup is compiled. This is what
+    // a sample needs to reach HOST capabilities the ViewModel cannot see -- switching
+    // a registered theme by id, for example.
+    std::function<void(wui::AppWindow&)> onWindowReady;
 
     // Called when the user tries to close the window. Return false to cancel
     // (for example after an "unsaved changes" prompt).

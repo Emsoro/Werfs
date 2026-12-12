@@ -223,6 +223,31 @@
                          FontSize="11" Foreground="TextSecondary" TextWrapping="Wrap"/>
             </StackPanel>
           </Border>
+
+          <!-- ================= Files + Outline panes ================= -->
+          <!-- Two navigation panes from the framework, side by side so the difference
+               is obvious: the left one lists a DIRECTORY (children come from the disk,
+               collapsed folders are never enumerated), the right one lists the HEADINGS
+               of whatever is open. Both are model-backed; neither takes an ItemsSource.
+               The wiring lives in App.cpp (onRootCreated), which is where a sample can
+               reach the concrete controls by name. -->
+          <Border Background="CardBackground" BorderBrush="CardBorder" BorderThickness="1"
+                  CornerRadius="8" Padding="10">
+            <Grid RowDefinitions="Auto,180" ColumnDefinitions="*,*">
+              <TextBlock Grid.Row="0" Grid.Column="0" Text="FileTreeView — the project on disk"
+                         FontSize="12" FontWeight="SemiBold" Foreground="TextPrimary"
+                         Padding="2,0,0,6"/>
+              <TextBlock Grid.Row="0" Grid.Column="1" Text="OutlineView — headings, by level"
+                         FontSize="12" FontWeight="SemiBold" Foreground="TextPrimary"
+                         Padding="10,0,0,6"/>
+              <FileTreeView x:Name="Files" Grid.Row="1" Grid.Column="0"
+                            Background="ControlFill" SelectionFill="CardBackground"
+                            ItemHeight="22" Indent="12" Margin="0,0,6,0"/>
+              <OutlineView x:Name="Outline" Grid.Row="1" Grid.Column="1"
+                           Background="ControlFill" SelectionFill="CardBackground"
+                           ItemHeight="22" Indent="14" Margin="6,0,0,0"/>
+            </Grid>
+          </Border>
         </StackPanel>
       </TabView>
     </Grid>

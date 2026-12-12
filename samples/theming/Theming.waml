@@ -32,6 +32,19 @@
             <TextBlock Text="{Binding ThemeLabel}" FontSize="13" Foreground="TextSecondary"
                        TextWrapping="Wrap"/>
           </StackPanel>
+
+          <!-- Registered themes, not two hard-coded palettes: this button walks the
+               ThemeRegistry (Light, Dark + the seven editor skins) and the page shows
+               the name it landed on. A consumer registers its own and the same button
+               reaches it. -->
+          <StackPanel Orientation="Horizontal" Spacing="12" Padding="0,10,0,0">
+            <Button Content="Next theme" Command="{Binding NextThemeCommand}"/>
+            <TextBlock Text="{Binding ThemeName}" FontSize="13" FontWeight="SemiBold"
+                       Foreground="Accent" VerticalAlignment="Center"/>
+            <TextBlock Text="— from wui::ThemeRegistry (Light, Dark, Paper, Mint, Neon, Bloom, Lilac, Mocha, Obsidian)"
+                       FontSize="12" Foreground="TextSecondary" VerticalAlignment="Center"
+                       TextWrapping="Wrap"/>
+          </StackPanel>
         </StackPanel>
       </Border>
 

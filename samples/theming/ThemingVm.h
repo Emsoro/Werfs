@@ -7,7 +7,9 @@
 #pragma once
 
 #include "Mvvm.h"
+#include "Theme.h"
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -19,6 +21,10 @@ class ThemingVm final : public wui::ObservableObject, private wui::IPropertyObse
 public:
     ThemingVm() {
         toggle_.Set(std::make_shared<wui::RelayCommand>([this] { IsDarkTheme.Set(!IsDarkTheme.Get()); }));
+        // A registered theme is picked by NAME. The ViewModel cycles the registry and
+        // hands the id to whoever owns the window (App.cpp injects that), so the page
+        // never needs a palette or a host handle of its own.
+        next_.Set(std::make_shared<wui::RelayCommand>([this] { NextTheme(); }));
 
         Make("Heading", Heading);
         Make("Blurb", Blurb);
@@ -26,16 +32,31 @@ public:
         Make("ThemeLabel", ThemeLabel);
         Make("ToggleLabel", ToggleLabel);
         Make("ToggleThemeCommand", toggle_);
+        Make("ThemeName", ThemeName);
+        Make("NextThemeCommand", next_);
 
         // The labels are derived, so they are updated from the one source of
         // truth rather than at each assignment site.
         IsDarkTheme.Subscribe(this);
         SyncLabels();
+        ThemeName.Set(wui::ThemeRegistry::Instance().Current().name);
     }
 
     ~ThemingVm() override { IsDarkTheme.Unsubscribe(this); }
 
+    // Injected by App.cpp: "select this registered theme" is a host operation
+    // (AppWindow::SetThemeId), not something a ViewModel can do on its own.
+    std::function<void(const std::wstring&)> OnSelectTheme;
+
 private:
+    void NextTheme() {
+        const wui::ThemeDef& def = wui::ThemeRegistry::Instance().Cycle();
+        ThemeName.Set(def.name);
+        // Keep the page's own Light/Dark switch honest: the host colours its captions
+        // from this flag, and a dark registry theme must flip it.
+        IsDarkTheme.Set(def.dark);
+        if (OnSelectTheme) OnSelectTheme(std::wstring(def.id.begin(), def.id.end()));
+    }
     void OnSourceChanged(const wui::Value& value) override {
         bool dark = false;
         if (!wui::ValueCodec<bool>::From(value, dark)) return;
@@ -60,9 +81,12 @@ public:
     wui::ObservableProperty<bool> IsDarkTheme{"IsDarkTheme", false};
     wui::ObservableProperty<std::wstring> ThemeLabel{"ThemeLabel"};
     wui::ObservableProperty<std::wstring> ToggleLabel{"ToggleLabel"};
+    // Name of the theme the registry is on; the page only displays it.
+    wui::ObservableProperty<std::wstring> ThemeName{"ThemeName"};
 
 private:
     wui::ObservableProperty<wui::RefPtr> toggle_{"ToggleThemeCommand"};
+    wui::ObservableProperty<wui::RefPtr> next_{"NextThemeCommand"};
 };
 
 } // namespace sample

@@ -3,6 +3,7 @@
 //
 // The host listens to the ViewModel's IsDarkTheme property, so this file only
 // names it; all Win32 / D2D plumbing stays in samples/shared/SampleHost.
+#include "AppWindow.h"
 #include "SampleHost.h"
 #include "ThemingResource.h" // IDR_WAML_THEMING
 #include "ThemingVm.h"
@@ -10,15 +11,6 @@
 #include <windows.h>
 
 #include <memory>
-
-namespace {
-
-std::shared_ptr<wui::RefObject> MakeViewModel() {
-    auto vm = std::make_shared<sample::ThemingVm>();
-    return std::static_pointer_cast<wui::RefObject>(vm);
-}
-
-} // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     sample::HostOptions options;
@@ -31,5 +23,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     options.themeProperty = L"IsDarkTheme";
     options.widthDip = 720.0f;
     options.heightDip = 900.0f;
-    return sample::RunSample(instance, options, &MakeViewModel);
+
+    // The page cycles the THEME REGISTRY (Light, Dark + the seven editor skins that
+    // came back from Jmark, plus anything a consumer registers). Selecting one is a
+    // host operation -- AppWindow::SetThemeId -- so the ViewModel is handed a hook
+    // instead of a window, and the markup only shows the name.
+    auto vm = std::make_shared<sample::ThemingVm>();
+    sample::ThemingVm* raw = vm.get();
+    options.onWindowReady = [raw](wui::AppWindow& window) {
+        raw->OnSelectTheme = [&window](const std::wstring& id) {
+            window.SetThemeId(std::string(id.begin(), id.end()));
+        };
+    };
+    return sample::RunSample(instance, options, std::static_pointer_cast<wui::RefObject>(vm));
 }
