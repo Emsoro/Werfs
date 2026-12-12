@@ -4356,39 +4356,45 @@ void TabView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
         } else if (skin == 2) {
             const float top = tab.y + 4.0f;
             const float bottom = strip.y + kTabHeight;
+            // The outward fillet is the crescent between the flare arc and the tab's own
+            // edge: zero wide at the top of the flare square, a full flare wide on the
+            // baseline. Painting that crescent row by row keeps it inside the flare --
+            // filling the whole corner square and carving the strip colour back out would
+            // repaint a hovered neighbour that shares the gap with a block of the wrong
+            // colour (and that is exactly what the hover state showed).
+            const auto wing = [&](bool onLeft, const Color& fill) {
+                constexpr int kSlices = 12;
+                const float cy = baseline - kObsidianFlare;
+                for (int s = 0; s < kSlices; ++s) {
+                    const float h = kObsidianFlare / kSlices;
+                    const float y = cy + h * s;
+                    // Width taken at the slice's lower edge, so the bottom row reaches the
+                    // full flare instead of stopping one slice short of the baseline.
+                    const float dy = std::min(kObsidianFlare, h * (s + 1));
+                    const float span =
+                        kObsidianFlare -
+                        std::sqrt(std::max(0.0f, kObsidianFlare * kObsidianFlare - dy * dy));
+                    if (span <= 0.0f) continue;
+                    // One extra pixel of height so neighbouring slices overlap instead of
+                    // leaving hairline seams at fractional DPI scales.
+                    ctx.FillRect(Rect{onLeft ? left - span : right, y, span, h + 1.0f}, fill);
+                }
+            };
+            const auto body = [&](const Color& fill) {
+                ctx.FillRoundRect(Rect{left, top, tab.w, bottom - top}, kObsidianRadius, fill);
+                // Square the two lower corners so the body reaches the baseline flat.
+                ctx.FillRect(Rect{left, bottom - kObsidianRadius, tab.w, kObsidianRadius}, fill);
+                // The fillets run along a circle whose centre is the flare square's OUTER
+                // top corner (radius = flare), tangent to the tab's edge and the baseline.
+                wing(true, fill);
+                wing(false, fill);
+            };
             if (active) {
                 // The tab body IS the page surface: it continues into the content area,
                 // which is what makes the active tab read as "the document is open".
-                ctx.FillRoundRect(Rect{left, top, tab.w, bottom - top}, kObsidianRadius, pageBg);
-                // Square the two lower corners so the body reaches the baseline flat.
-                ctx.FillRect(Rect{left, bottom - kObsidianRadius, tab.w, kObsidianRadius}, pageBg);
-                // Outward fillets: fill the corner square, then carve the concave arc
-                // back out with the strip's colour. Without them the tab meets the strip
-                // in two hard right angles and the seam is visible.
-                // Fillets: the OUTLINE runs along a circle whose centre is the outer top
-                // corner of the flare square (radius = flare). The FILL has to be carved
-                // by that same circle -- page inside, strip outside. The earlier version
-                // filled the whole square with the page colour and carved with a circle
-                // centred on the tab's baseline corner, so the two shapes disagreed and
-                // a pale wedge survived beside the active tab.
-                const auto flare = [&](bool onLeft) {
-                    const Rect corner{onLeft ? left - kObsidianFlare : right,
-                                      baseline - kObsidianFlare, kObsidianFlare,
-                                      kObsidianFlare + 1.0f};
-                    const float cx = onLeft ? left - kObsidianFlare : right + kObsidianFlare;
-                    const float cy = baseline - kObsidianFlare;
-                    ctx.FillRect(corner, cardBg);
-                    ctx.PushClip(corner);
-                    ctx.FillEllipse(Rect{cx - kObsidianFlare, cy - kObsidianFlare,
-                                         kObsidianFlare * 2.0f, kObsidianFlare * 2.0f},
-                                    pageBg);
-                    ctx.PopClip();
-                };
-                flare(true);
-                flare(false);
-                // Fillets are drawn as page-coloured corners, so the OUTLINE runs along
-                // the same circle the fill carved (centre = the flare square's outer top
-                // corner, radius = flare).
+                body(pageBg);
+                // The outline runs along the same circle the wing follows, so the stroke
+                // and the fill agree corner for corner.
                 std::vector<Point> outline;
                 outline.reserve(64);
                 constexpr float kPi = 3.14159265f;
@@ -4412,8 +4418,7 @@ void TabView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
                 for (size_t k = 1; k < outline.size(); ++k)
                     ctx.DrawLine(outline[k - 1], outline[k], cardBorder, 1.0f);
             } else if (hot) {
-                ctx.FillRoundRect(Rect{left, top, tab.w, tab.h - 4.0f}, kObsidianRadius,
-                                  controlHover);
+                body(controlHover);
             }
         } else if (active) {
             // Card (the original look): the active tab is filled and sits "in front",
