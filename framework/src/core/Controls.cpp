@@ -4365,26 +4365,30 @@ void TabView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
                 // Outward fillets: fill the corner square, then carve the concave arc
                 // back out with the strip's colour. Without them the tab meets the strip
                 // in two hard right angles and the seam is visible.
+                // Fillets: the OUTLINE runs along a circle whose centre is the outer top
+                // corner of the flare square (radius = flare). The FILL has to be carved
+                // by that same circle -- page inside, strip outside. The earlier version
+                // filled the whole square with the page colour and carved with a circle
+                // centred on the tab's baseline corner, so the two shapes disagreed and
+                // a pale wedge survived beside the active tab.
                 const auto flare = [&](bool onLeft) {
                     const Rect corner{onLeft ? left - kObsidianFlare : right,
                                       baseline - kObsidianFlare, kObsidianFlare,
                                       kObsidianFlare + 1.0f};
-                    ctx.FillRect(corner, pageBg);
+                    const float cx = onLeft ? left - kObsidianFlare : right + kObsidianFlare;
+                    const float cy = baseline - kObsidianFlare;
+                    ctx.FillRect(corner, cardBg);
                     ctx.PushClip(corner);
-                    ctx.FillEllipse(Rect{corner.x - kObsidianFlare,
-                                         baseline - kObsidianFlare * 2.0f,
+                    ctx.FillEllipse(Rect{cx - kObsidianFlare, cy - kObsidianFlare,
                                          kObsidianFlare * 2.0f, kObsidianFlare * 2.0f},
-                                    cardBg);
+                                    pageBg);
                     ctx.PopClip();
                 };
                 flare(true);
                 flare(false);
-                // Fillets are drawn as a page-coloured corner square with the arc carved
-                // back out in the strip colour, so the OUTLINE has to run along the SAME
-                // circle: centre on the tab's corner at the baseline, radius = the flare.
-                // The earlier arcs were centred on the corner of the square instead, so
-                // the stroke cut across the fill and left a pale wedge beside the active
-                // tab -- the "stray white patch" users reported on the Obsidian skin.
+                // Fillets are drawn as page-coloured corners, so the OUTLINE runs along
+                // the same circle the fill carved (centre = the flare square's outer top
+                // corner, radius = flare).
                 std::vector<Point> outline;
                 outline.reserve(64);
                 constexpr float kPi = 3.14159265f;
@@ -4396,14 +4400,15 @@ void TabView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
                             Point{cx + radius * std::cos(a), cy + radius * std::sin(a)});
                     }
                 };
-                arc(left, baseline, kObsidianFlare, -kPi, -kPi * 0.5f);
+                arc(left - kObsidianFlare, baseline - kObsidianFlare, kObsidianFlare, kPi * 0.5f, 0.0f);
                 outline.push_back(Point{left, top + kObsidianRadius});
                 arc(left + kObsidianRadius, top + kObsidianRadius, kObsidianRadius, kPi, kPi * 1.5f);
                 outline.push_back(Point{right - kObsidianRadius, top});
                 arc(right - kObsidianRadius, top + kObsidianRadius, kObsidianRadius,
                     kPi * 1.5f, kPi * 2.0f);
                 outline.push_back(Point{right, baseline - kObsidianFlare});
-                arc(right, baseline, kObsidianFlare, -kPi * 0.5f, 0.0f);
+                arc(right + kObsidianFlare, baseline - kObsidianFlare, kObsidianFlare, kPi,
+                    kPi * 0.5f);
                 for (size_t k = 1; k < outline.size(); ++k)
                     ctx.DrawLine(outline[k - 1], outline[k], cardBorder, 1.0f);
             } else if (hot) {
