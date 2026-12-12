@@ -4226,9 +4226,20 @@ Size TabView::Measure(const Size& available) {
     float desired = kTabHeight;
     // The content area takes the remaining height. Asking the selected item for
     // its own height keeps a short tab from being stretched to fill the window.
+    //
+    // The height constraint mirrors the width one above: when the parent offers a
+    // bounded height, the content is measured against what is left below the strip.
+    // Measuring it unbounded made a content page with a star row report ~1e6 DIPs,
+    // so the TabView asked for a million and everything under it (a find strip, a
+    // status strip) was laid out past the bottom of the window.
+    const float outerH = (available.h > 0 && available.h < kUnbounded * 0.5f)
+                             ? available.h
+                             : 0.0f;
+    const float innerH = outerH > 0.0f ? std::max(0.0f, outerH - margin.V() - kTabHeight)
+                                       : kUnbounded;
     if (selectedIndex_ >= 0) {
         if (Widget* content = TabContentAt(static_cast<size_t>(selectedIndex_))) {
-            const Size s = content->MeasureCached(Size{innerW, 1.0e6f});
+            const Size s = content->MeasureCached(Size{innerW, innerH});
             desired += s.h;
         }
     }
@@ -4252,27 +4263,34 @@ void TabView::Arrange(const Rect& finalRect) {
     const float contentY = finalRect.y + margin.t + kTabHeight;
     contentTop_ = contentY;
     const float w = std::max(0.0f, finalRect.w - margin.H());
-    // Only the selected tab's content participates in layout; the others are not
-    // measured, so their children keep stale bounds and cannot steal clicks.
+    const Rect contentRect{finalRect.x + margin.l, contentY, w,
+                           std::max(0.0f, finalRect.h - margin.t - kTabHeight)};
+    // Exactly one content subtree is visible. When the strip has a child per item,
+    // only the selected one takes part in layout -- the others keep stale bounds and
+    // cannot steal clicks. When there is ONE child for every item (the "shared
+    // editor rebinds to the selected document" form), it is the shown content at any
+    // selection; arranging the others to an empty rect used to zero that very same
+    // child, so every tab past the first drew a blank page.
+    Widget* shown = selectedIndex_ >= 0 ? TabContentAt(static_cast<size_t>(selectedIndex_))
+                                        : nullptr;
     for (size_t i = 0; i < ItemCount(); ++i) {
-        if (Widget* content = TabContentAt(i)) {
-            if (static_cast<int>(i) == selectedIndex_) {
-                content->ArrangeCached(Rect{finalRect.x + margin.l, contentY, w,
-                                      std::max(0.0f, finalRect.h - margin.t - kTabHeight)});
-            } else {
-                content->ArrangeCached(Rect{0, 0, 0, 0});
-            }
-        }
+        Widget* content = TabContentAt(i);
+        if (!content) continue;
+        content->ArrangeCached(content == shown ? contentRect : Rect{0, 0, 0, 0});
     }
 }
 Widget* TabView::TabContentAt(size_t index) {
     size_t childIndex = 0;
+    Widget* last = nullptr;
     for (const auto& c : children_) {
         if (!c->IsVisible()) continue;
         if (childIndex == index) return c.get();
+        last = c.get();
         ++childIndex;
     }
-    return nullptr;
+    // One child, N tabs: the child IS the content area, not tab 0's page. This is
+    // how a single editor can sit under a strip of documents.
+    return childIndex == 1 ? last : nullptr;
 }
 
 int TabView::TabStyleKind() const {
@@ -4829,10 +4847,15 @@ namespace {
 // table, so a composed strip would never see Escape unless the field it created
 // passes it on. Escape belongs to the strip, not to the field: a find bar that
 // needs a click on its x to go away is the behaviour users complain about.
+//
+// The MODIFIER-AWARE overload is the one the host calls, and TextBox overrides it
+// itself -- overriding only the one-argument version compiled and passed a test that
+// called that version directly, while the real key path never reached it. Both
+// entries funnel into the two-argument one, so this single override covers both.
 class FindFieldBox final : public TextBox {
 public:
-    bool OnKeyDown(int vk) override {
-        if (TextBox::OnKeyDown(vk)) return true;
+    bool OnKeyDown(int vk, int modifiers) override {
+        if (TextBox::OnKeyDown(vk, modifiers)) return true;
         Widget* bar = Parent();
         return bar != nullptr && bar->OnKeyDown(vk);
     }

@@ -19,24 +19,6 @@ ShowcaseVm::ShowcaseVm() {
         [this] { CloseRight(ActiveIndex.Get()); }));
     CloseAllCommand.Set(std::make_shared<wui::RelayCommand>([this] { CloseAll(); }));
 
-    // The find strip's intents. Each one reports what arrived instead of pretending
-    // to search: this sample has no document, and the point of the demo is that the
-    // control published the intent and the page is free to decide what it means.
-    OpenFindCommand.Set(std::make_shared<wui::RelayCommand>([this] {
-        FindOpen.Set(true);
-        FindStatus.Set(L"strip opened by the page — the control never shows itself");
-    }));
-    FindNextCommand.Set(std::make_shared<wui::RelayCommand>([this] { ReportFind(L"find next"); }));
-    FindPreviousCommand.Set(
-        std::make_shared<wui::RelayCommand>([this] { ReportFind(L"find previous"); }));
-    FindReplaceCommand.Set(std::make_shared<wui::RelayCommand>([this] { ReportFind(L"replace"); }));
-    FindReplaceAllCommand.Set(
-        std::make_shared<wui::RelayCommand>([this] { ReportFind(L"replace all"); }));
-    CloseFindCommand.Set(std::make_shared<wui::RelayCommand>([this] {
-        FindOpen.Set(false);
-        FindStatus.Set(L"closed by the page (Escape and the x both ran CloseCommand)");
-    }));
-
     Make("MinimizeCommand", MinimizeCommand);
     Make("MaximizeCommand", MaximizeCommand);
     Make("CloseCommand", CloseCommand);
@@ -57,16 +39,6 @@ ShowcaseVm::ShowcaseVm() {
     Make("DialogResult", DialogResult);
     Make("DialogVerdict", DialogVerdict);
     Make("StatusText", StatusText);
-    Make("FindOpen", FindOpen);
-    Make("FindQuery", FindQuery);
-    Make("FindMatchCase", FindMatchCase);
-    Make("FindStatus", FindStatus);
-    Make("OpenFindCommand", OpenFindCommand);
-    Make("FindNextCommand", FindNextCommand);
-    Make("FindPreviousCommand", FindPreviousCommand);
-    Make("FindReplaceCommand", FindReplaceCommand);
-    Make("FindReplaceAllCommand", FindReplaceAllCommand);
-    Make("CloseFindCommand", CloseFindCommand);
     Make("TabStyleIndex", TabStyleIndex);
     Make("TabStyleLabel", TabStyleLabel);
     Make("TabCloseRequested", TabCloseRequested);
@@ -89,7 +61,6 @@ ShowcaseVm::ShowcaseVm() {
     NodeText.Set(L"no node selected");
     RowDetail.Set(L"no row selected");
     DialogVerdict.Set(L"the dialog has not been used yet");
-    FindStatus.Set(L"the strip is closed until the page says otherwise");
     ExplorerColumns.Set(L"220,6,*");
     TabStyleIndex.Set(0);
     TabStyleLabel.Set(L"Tab style: Card");
@@ -218,14 +189,6 @@ void ShowcaseVm::SyncNode() {
 }
 
 void ShowcaseVm::SyncTab() { ComposeStatus(); }
-
-void ShowcaseVm::ReportFind(const std::wstring& action) {
-    std::wstring report = action;
-    const std::wstring query = FindQuery.Get();
-    report += query.empty() ? L": no query" : L": \"" + query + L"\"";
-    if (FindMatchCase.Get()) report += L" · match case";
-    FindStatus.Set(report);
-}
 
 void ShowcaseVm::SyncRow() {
     const int index = SelectedRowIndex.Get();

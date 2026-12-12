@@ -13,8 +13,9 @@
                       contents are three real subtrees.
     3  Rich text      RichText + Run: one paragraph, many spans, one wrap pass.
     4  Variable rows  VariableList: virtualisation for rows of different heights.
-    5  Dialogs        a ContentDialog opened by a bound bool, plus the StatusBar
-                      strip and the FindReplaceBar composed from ordinary controls
+    5  Dialogs        a ContentDialog opened by a bound bool, plus a status line
+                      built from the StatusBar strip (the FindReplaceBar is shown
+                      in samples/editor, where there is a document to search)
 
   Bound to sample::ShowcaseVm in ShowcaseVm.h.
 
@@ -220,31 +221,6 @@
                          Foreground="TextSecondary"/>
               <TextBlock Text="Drag the divider between the outline and the tabs: the Splitter writes ExplorerWidth, the ViewModel formats the track spec, the Grid re-parses it."
                          FontSize="11" Foreground="TextSecondary" TextWrapping="Wrap"/>
-            </StackPanel>
-          </Border>
-
-          <Border Background="CardBackground" BorderBrush="CardBorder" BorderThickness="1"
-                  CornerRadius="8" Padding="12">
-            <StackPanel Orientation="Vertical" Spacing="8">
-              <TextBlock Text="FindReplaceBar — composed, not a fork of TextBox"
-                         FontSize="15" FontWeight="SemiBold" Foreground="TextPrimary"/>
-              <TextBlock Text="Two TextBoxes, three toggles and five buttons, built in code. Typing reaches Query, Enter runs FindNextCommand, Escape and the x both run CloseCommand — and the strip never hides itself, so the page owns whether it is open. Swap the two label properties and the same control reads Chinese."
-                         FontSize="12" Foreground="TextSecondary" TextWrapping="Wrap"/>
-              <StackPanel Orientation="Horizontal" Spacing="10">
-                <Button Content="Show the find strip" Command="{Binding OpenFindCommand}"/>
-                <TextBlock Text="{Binding FindStatus}" FontSize="11"
-                           Foreground="TextSecondary" VerticalAlignment="Center"
-                           TextWrapping="Wrap"/>
-              </StackPanel>
-              <FindReplaceBar Query="{Binding FindQuery, Mode=TwoWay}"
-                              MatchCase="{Binding FindMatchCase, Mode=TwoWay}"
-                              StatusText="{Binding FindStatus}"
-                              FindNextCommand="{Binding FindNextCommand}"
-                              FindPreviousCommand="{Binding FindPreviousCommand}"
-                              ReplaceCommand="{Binding FindReplaceCommand}"
-                              ReplaceAllCommand="{Binding FindReplaceAllCommand}"
-                              CloseCommand="{Binding CloseFindCommand}"
-                              Visibility="{Binding FindOpen, Converter=BoolToVisibility}"/>
             </StackPanel>
           </Border>
         </StackPanel>

@@ -219,12 +219,12 @@ samples/                ← 示例，单向依赖框架
     shared/                薄 shim：WAML 交付 + 自测日志（窗口在 framework/platform/AppWindow）
     basic/                 **已实现** 基础控件：TextBlock/Button/TextBox/CheckBox/Border
     list/                  **已实现** 集合与布局：ListBox + Grid/WrapPanel/Canvas/VariableSizedWrapGrid/Viewbox/Expander/TabView
-    editor/                **已实现** 集成：菜单 + 工具栏 + 多标签 + 未保存提示 + 文件对话框
+    editor/                **已实现** 集成：菜单 + 工具栏 + 多标签 + 查找替换条 + 状态栏 + 未保存提示 + 文件对话框
     binding/               **已实现** 四种绑定模式 + 表单校验（Required/正则/范围/自定义规则）
     theming/               **已实现** Light/Dark 实时切换与 token 面板
     usercontrol/           **已实现** 三层独立数据源 + 主 WAML 内嵌两 VM + ServerEditor.waml 子页回传
     animation/             **已实现** 四种等待动画 + 阻尼移动 / 渐隐渐显 / 缩放三种组件变换
-    showcase/              **已实现** 无边框窗口 + 页面自绘标题栏 + RichText / Splitter / VariableList + StatusBar 状态栏 + FindReplaceBar 查找条 + 可切换的 TabView 皮肤（Card / Segmented / Obsidian）
+    showcase/              **已实现** 无边框窗口 + 页面自绘标题栏 + RichText / Splitter / VariableList + StatusBar 状态栏 + 可切换的 TabView 皮肤（Card / Segmented / Obsidian）
     basic_py/              **已实现** Python ViewModel 驱动 UI（main.py / wui.py / native 桥接 / exe 启动器）
 
 tests/   bench/   tools/     ← 框架级工具，不依赖示例
@@ -244,14 +244,14 @@ tests/   bench/   tools/     ← 框架级工具，不依赖示例
 |---|---|---|---|
 | 1 | `basic` | **基础控件**：TextBlock / Button / TextBox / CheckBox / Border，单一数据源 | **已实现** |
 | 2 | `list` | **集合 + 布局**：ListBox/DataTemplate、Grid、WrapPanel、VariableSizedWrapGrid、Canvas、Viewbox、Expander、TabView | **已实现** |
-| 3 | `editor` | **集成**：菜单栏 + 工具栏 + 多标签 + 未保存提示 + 文件对话框 | **已实现** |
+| 3 | `editor` | **集成**：菜单栏 + 工具栏 + 多标签 + 查找替换条（`FindReplaceBar`，真实查找/替换）+ 状态栏（`StatusBar`，左路径右摘要）+ 未保存提示 + 文件对话框 | **已实现** |
 | 4 | `binding` | **绑定对照 + 表单校验**：四种模式并排、StringFormat、FallbackValue、LostFocus；Required/正则/范围/自定义规则，红框与必填标记由 VM 统一产出 | **已实现** |
 | 5 | `theming` | **主题**：12 个 token 面板、Light/Dark 实时切换、字面量对照 | **已实现** |
 | 6 | `usercontrol` | **父子组件 + 三层独立数据源**：页面 → 每行卡片 → 徽章；主 WAML 再嵌 `LeftVm`/`RightVm`，按钮打开 `ServerEditor.waml` 子页（第三个 VM）并回传结果 | **已实现** |
 | 7 | `animation` | **四种主流等待动画**：Windows 式转圈 / 四竖条 / 五球越顶回队首 / 三点弹跳，共用一个注入式相位 | **已实现** |
 | 8 | `basic_py` | **Python 驱动 MVVM**：ViewModel 用 Python 写，C++ 只做 UI 引擎 | **已实现**（经 CMake 构建） |
 | 9 | `charts` | **成本**：百万点实时流、四种降采样、实测帧率 | **已实现** |
-| 10 | `showcase` | **窗口外壳 + 新组件**：无边框窗口与页面自绘标题栏（`HostOptions::borderless`）、RichText/Run 富文本、Splitter 可拖分栏、VariableList 可变行高虚拟列表、StatusBar 分段状态栏、FindReplaceBar 组合式查找替换条 | **已实现** |
+| 10 | `showcase` | **窗口外壳 + 新组件**：无边框窗口与页面自绘标题栏（`HostOptions::borderless`）、RichText/Run 富文本、Splitter 可拖分栏、VariableList 可变行高虚拟列表、StatusBar 分段状态栏 | **已实现** |
 
 九个示例分工明确：`basic` 是**入门页**（五个控件、一个数据源，看完就会写第一段 WAML），`list` 是**布局验收现场**（六个面板装进一个真实页面，也因此暴露了 `auto` 列宽、跨行重叠、文字换行三个缺陷），`editor` 是**集成点**（把文件对话框、菜单、工具栏、标签页、模态确认串成一个能真用的窗口），`binding` 是**行为对照 + 校验最佳实践**（四种绑法并排；规则集中在 VM，WAML 只绑定 UI-ready 的错误文本、红框颜色和 `!` 标记），`theming` 是**颜色分层**（token 跟主题走、字面量不动），`usercontrol` 是**数据源分层与页面组合**（一份模板三份数据，主 WAML 内嵌两个 VM，第二个 WAML 子页带第三个 VM 并把结果回传给主 VM），`animation` 是**时间边界**（一个注入的 `dt` 同时驱动四种等待动画和三种组件属性变换，暂停即冻结、快照仍确定性），`charts` 是**成本**（同一份百万点数据，开与不关降采样的帧时间当场量给你看），`basic_py` 是**语言边界**（ViewModel 用 Python 写，UI 引擎与绑定仍是 C++）。
 

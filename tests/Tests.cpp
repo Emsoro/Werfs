@@ -6287,6 +6287,83 @@ TEST("tabview: titles come from the model, not a placeholder") {
     CHECK(tabs->TitleForTesting(0) != L"Tab");
 }
 
+TEST("tabview: one content child serves every tab, not only the first") {
+    // Regression: a strip whose items share ONE content subtree (a single editor
+    // rebound to the selected document -- samples/editor) arranged that child only
+    // while tab 0 was selected, because the loop also handed the same child an empty
+    // rect for every other index. Every tab past the first painted a blank page.
+    DiagnosticBag bag;
+    auto doc = CompileWaml(
+        "<Page><TabView>"
+        "<Border Background=\"CardBackground\"><TextBlock Text=\"shared\"/></Border>"
+        "</TabView></Page>",
+        ParseOptions{"tabs-shared.waml"}, bag);
+    if (!doc) std::printf("    DIAG: %s\n", bag.ToText().c_str());
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{600, 400});
+    auto* tabs = dynamic_cast<TabView*>(root->Children()[0].get());
+    CHECK(tabs != nullptr);
+    if (!tabs) return;
+    auto items = std::make_shared<ObservableList<ListItem>>();
+    for (int i = 0; i < 3; ++i) items->Add(std::make_shared<ListItem>(i));
+    tabs->SetSlotValue(tabs->SlotOf("ItemsSource"), Value::Ref(items));
+    // No selection means no page: the strip is showing nothing, which is the one
+    // case where the shared child must stay out of layout.
+    tabs->SetSelectedIndex(0);
+    root->ForceLayout(Size{600, 400});
+
+    Widget* shared = tabs->Children()[0].get();
+    CHECK(shared != nullptr);
+    if (!shared) return;
+    CHECK(shared->Bounds().h > 0.0f);
+
+    // Every selection keeps that one subtree laid out in the content area.
+    tabs->SetSelectedIndex(1);
+    root->ForceLayout(Size{600, 400});
+    CHECK(shared->Bounds().w > 0.0f);
+    CHECK(shared->Bounds().h > 0.0f);
+    tabs->SetSelectedIndex(2);
+    root->ForceLayout(Size{600, 400});
+    CHECK(shared->Bounds().w > 0.0f);
+    CHECK(shared->Bounds().h > 0.0f);
+}
+
+TEST("tabview: a star-row content cannot inflate the tab's desired height") {
+    // Regression: the tab content was measured with an UNBOUNDED height, so a tab
+    // page whose root Grid had a star row reported ~1e6 DIPs. The strip then asked
+    // for a million and every row below it -- the find strip, the status strip --
+    // was laid out past the bottom of the window.
+    DiagnosticBag bag;
+    auto doc = CompileWaml(
+        "<Page><Grid RowDefinitions=\"Auto,*\"><TabView>"
+        "<Grid RowDefinitions=\"*,Auto\">"
+        "<TextBlock Text=\"body\"/>"
+        "<TextBlock Grid.Row=\"1\" Text=\"caption\"/>"
+        "</Grid></TabView>"
+        "<TextBlock x:Name=\"Status\" Grid.Row=\"1\" Text=\"status\"/>"
+        "</Grid></Page>",
+        ParseOptions{"tabs-star.waml"}, bag);
+    if (!doc) std::printf("    DIAG: %s\n", bag.ToText().c_str());
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    auto* tabs = dynamic_cast<TabView*>(root->Children()[0]->Children()[0].get());
+    CHECK(tabs != nullptr);
+    if (!tabs) return;
+    auto items = std::make_shared<ObservableList<ListItem>>();
+    items->Add(std::make_shared<ListItem>(0));
+    tabs->SetSlotValue(tabs->SlotOf("ItemsSource"), Value::Ref(items));
+    tabs->SetSelectedIndex(0);
+    root->ForceLayout(Size{600, 400});
+
+    CHECK(tabs->DesiredSize().h <= 400.0f + 0.5f);
+    Widget* status = root->FindByName("Status");
+    CHECK(status != nullptr);
+    if (status) CHECK(status->Bounds().Bottom() <= 400.0f + 0.5f);
+}
+
 // ===========================================================================
 // Status bar
 //
@@ -6295,6 +6372,46 @@ TEST("tabview: titles come from the model, not a placeholder") {
 // a TextBlock ellipsise). Both are asserted on the arranged rects, because a
 // screenshot cannot say "the text lost 232 DIPs but stayed on one line".
 // ===========================================================================
+TEST("layout: a five-region page keeps its status strip inside a short window") {
+    // The editor page shape: menu, command bar, tab content, find strip, status
+    // strip. The tab content is a star row whose child has a minimum height, so a
+    // short window is the case where a wrong minimum pushes the last strips out.
+    DiagnosticBag bag;
+    auto doc = CompileWaml(
+        "<Page Padding=\"0\"><Grid RowDefinitions=\"Auto,Auto,*,Auto,Auto\">"
+        "<TextBlock Grid.Row=\"0\" Height=\"34\" Text=\"menu\"/>"
+        "<TextBlock Grid.Row=\"1\" Height=\"44\" Text=\"bar\"/>"
+        "<TabView Grid.Row=\"2\"><Grid RowDefinitions=\"*,Auto\" Padding=\"14\">"
+        "<Border Grid.Row=\"0\"><TextBox Height=\"0\" MinHeight=\"120\" AcceptsReturn=\"True\"/></Border>"
+        "<TextBlock Grid.Row=\"1\" Text=\"caption\"/>"
+        "</Grid></TabView>"
+        "<TextBlock x:Name=\"FindRow\" Grid.Row=\"3\" Height=\"34\" Text=\"find\"/>"
+        "<TextBlock x:Name=\"Status\" Grid.Row=\"4\" Height=\"31\" Text=\"status\"/>"
+        "</Grid></Page>",
+        ParseOptions{"page-five.waml"}, bag);
+    if (!doc) std::printf("    DIAG: %s\n", bag.ToText().c_str());
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    auto* tabs = dynamic_cast<TabView*>(root->Children()[0]->Children()[2].get());
+    CHECK(tabs != nullptr);
+    if (!tabs) return;
+    auto items = std::make_shared<ObservableList<ListItem>>();
+    items->Add(std::make_shared<ListItem>(0));
+    tabs->SetSlotValue(tabs->SlotOf("ItemsSource"), Value::Ref(items));
+    tabs->SetSelectedIndex(0);
+
+    Widget* status = root->FindByName("Status");
+    CHECK(status != nullptr);
+    if (!status) return;
+    for (float height : {660.0f, 420.0f, 340.0f}) {
+        root->ForceLayout(Size{600, height});
+        CHECK(status->Bounds().Bottom() <= height + 0.5f);
+        CHECK(status->Bounds().y >= 0.0f);
+        CHECK(root->FindByName("FindRow")->Bounds().Bottom() <= height + 0.5f);
+    }
+}
+
 TEST("statusbar: left segments flow, right ones pack against the right edge") {
     DiagnosticBag bag;
     auto doc = CompileWaml(
@@ -6494,8 +6611,15 @@ TEST("findreplace: Escape reaches the strip from inside the field") {
     // The host gives a key to the focused widget only. The field does not consume
     // Escape, so the strip has to see it -- otherwise the bar can only be closed by
     // clicking its x.
-    CHECK(query->OnKeyDown(KeyEscape));
+    //
+    // The MODIFIER-AWARE overload is the one the host dispatches (TextBox overrides
+    // it), and the one-argument overload forwards into it. BOTH are asserted: an
+    // earlier version overrode only the one-argument one, which the test called
+    // directly and which the real key path never reached.
+    CHECK(query->OnKeyDown(KeyEscape, 0));
     CHECK_EQ(f.vm->closeCalls, 1);
+    CHECK(query->OnKeyDown(KeyEscape));
+    CHECK_EQ(f.vm->closeCalls, 2);
 }
 
 TEST("findreplace: a page-set switch reaches the control, a click reaches the page") {

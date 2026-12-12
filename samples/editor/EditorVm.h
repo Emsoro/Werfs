@@ -9,6 +9,7 @@
 //   * a menu bar with a submenu and disabled items          §10c batch C
 //   * a command bar that overflows when the window narrows  §10c batch C
 //   * a tab strip: switch, close, new, dirty marker         §10c batch B
+//   * a find / replace strip: query in, matches out          FindReplaceBar
 //   * an unsaved-changes prompt (save / don't save / cancel) §10c batch D
 //
 // The three rules this model encodes, each of which is somewhere a naive editor
@@ -131,6 +132,23 @@ public:
     void CloseActiveDocument();
     void ReopenLastClosed();
 
+    // --- find / replace -----------------------------------------------------
+    //
+    // FindReplaceBar publishes what the user typed and which switches are on, and
+    // runs the commands below for intent. WHICH text is searched, what counts as a
+    // match and what a replace writes stay here: the control never sees a document,
+    // which is why the same bar can drive an editor, a log viewer or a browser.
+    void OpenFind();
+    void CloseFind();
+    void FindNext();
+    void FindPrevious();
+    void ReplaceCurrent();
+    void ReplaceAll();
+
+    // Test access: how many matches the last pass found, and where the cursor is.
+    size_t MatchCount() const { return hits_.size(); }
+    int CurrentMatch() const { return matchIndex_; }
+
     std::shared_ptr<Document> ActiveDoc() const;
     void SyncActive();
 
@@ -154,7 +172,21 @@ public:
     wui::ObservableProperty<std::wstring> ActiveContent{"ActiveContent"};
     wui::ObservableProperty<std::wstring> ActivePath{"ActivePath"};
     wui::ObservableProperty<std::wstring> StatusText{"StatusText"};
+    // The status strip's RIGHT segment: the things that are one line of small text
+    // and never need the width the path does.
+    wui::ObservableProperty<std::wstring> StatusInfo{"StatusInfo"};
     wui::ObservableProperty<std::wstring> WindowTitle{"WindowTitle"};
+
+    // Find strip state. Query and the three switches are TwoWay: the control writes
+    // them when the user types or toggles, and this model writes them back when a
+    // saved search is restored.
+    wui::ObservableProperty<bool> FindOpen{"FindOpen", false};
+    wui::ObservableProperty<std::wstring> FindQuery{"FindQuery"};
+    wui::ObservableProperty<std::wstring> FindReplacement{"FindReplacement"};
+    wui::ObservableProperty<bool> FindMatchCase{"FindMatchCase", false};
+    wui::ObservableProperty<bool> FindWholeWord{"FindWholeWord", false};
+    wui::ObservableProperty<bool> FindUseRegex{"FindUseRegex", false};
+    wui::ObservableProperty<std::wstring> FindStatus{"FindStatus"};
 
     // Unsaved-changes prompt. The model only raises it; the markup's
     // ContentDialog renders it, and `PromptMessage` is what the prompt asks.
@@ -181,6 +213,12 @@ public:
     wui::ObservableProperty<wui::RefPtr> SaveAsCommand{"SaveAsCommand"};
     wui::ObservableProperty<wui::RefPtr> CloseTabCommand{"CloseTabCommand"};
     wui::ObservableProperty<wui::RefPtr> ReopenCommand{"ReopenCommand"};
+    wui::ObservableProperty<wui::RefPtr> FindCommand{"FindCommand"};
+    wui::ObservableProperty<wui::RefPtr> FindNextCommand{"FindNextCommand"};
+    wui::ObservableProperty<wui::RefPtr> FindPreviousCommand{"FindPreviousCommand"};
+    wui::ObservableProperty<wui::RefPtr> ReplaceCommand{"ReplaceCommand"};
+    wui::ObservableProperty<wui::RefPtr> ReplaceAllCommand{"ReplaceAllCommand"};
+    wui::ObservableProperty<wui::RefPtr> CloseFindCommand{"CloseFindCommand"};
     wui::ObservableProperty<wui::RefPtr> Font12Command{"Font12Command"};
     wui::ObservableProperty<wui::RefPtr> Font14Command{"Font14Command"};
     wui::ObservableProperty<wui::RefPtr> Font16Command{"Font16Command"};
@@ -201,6 +239,13 @@ public:
 private:
     void SetFontSize(int size);
     void RefreshProperties();
+    // One search pass over the ACTIVE document's text. `keepCursor` keeps the
+    // current match across a content edit; a changed query starts from the top.
+    void RecomputeFind(bool keepCursor);
+    void RefreshFindStatus();
+    // Writes replacement text back through the same channel typing uses, so the
+    // document's dirty flag and the status line follow without extra bookkeeping.
+    void ApplyText(const std::wstring& text);
     void RemoveAt(int index);
     void SeedDocuments();
     // Saves `doc`, asking for a path when it has none. Returns false when the
@@ -216,6 +261,16 @@ private:
     std::shared_ptr<Document> lastClosed_;
 
     bool syncing_ = false;
+
+    // One match, as offsets into the active document's text. The length is stored
+    // rather than derived from the query: a regex match and a literal match are both
+    // replaced by the same code, and only the matcher knows how long a hit is.
+    struct FindHit {
+        size_t at = 0;
+        size_t length = 0;
+    };
+    std::vector<FindHit> hits_;
+    int matchIndex_ = 0;
 
     // Distinct observers, because each channel needs different handling and a
     // shared switch made the close path depend on evaluation order. Defined in the
@@ -248,6 +303,21 @@ private:
     std::unique_ptr<CloseObserver> closeObserver_;
     std::unique_ptr<PromptObserver> promptObserver_;
     std::unique_ptr<ContentObserver> contentObserver_;
+
+    // A plain callback observer: the find panel has five inputs that all mean the
+    // same thing ("the search inputs changed"), so one observer type serves them and
+    // the queries are told apart by which property it is subscribed to.
+    class FindObserver final : public wui::IPropertyObserver {
+    public:
+        explicit FindObserver(std::function<void()> fn) : fn_(std::move(fn)) {}
+        void OnSourceChanged(const wui::Value&) override {
+            if (fn_) fn_();
+        }
+    private:
+        std::function<void()> fn_;
+    };
+    std::unique_ptr<FindObserver> findQueryObserver_;
+    std::unique_ptr<FindObserver> findSwitchObserver_;
 
     // The observers are nested types but act on a DIFFERENT EditorVm instance (the
     // one that owns them), which is a friend relationship, not a member one.

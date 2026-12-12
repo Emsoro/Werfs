@@ -8,8 +8,10 @@
 // <stdexcept> see "exception" as an undefined base (C2504) because windows.h
 // pulls <exception> out of order in this translation unit.
 #include <algorithm>
+#include <cwctype>
 #include <exception>
 #include <fstream>
+#include <regex>
 #include <sstream>
 
 #include <windows.h>
@@ -37,6 +39,32 @@ std::wstring FileNameOf(const std::wstring& path) {
     return slash == std::wstring::npos ? path : path.substr(slash + 1);
 }
 
+// Case-insensitive search normalises BOTH sides with this. Lower-casing per
+// character keeps offsets aligned, which is what lets a match found in the folded
+// copy be applied to the original text.
+std::wstring FoldCase(const std::wstring& text) {
+    std::wstring out = text;
+    for (auto& ch : out) ch = static_cast<wchar_t>(std::towlower(ch));
+    return out;
+}
+
+bool IsWordChar(wchar_t ch) { return std::iswalnum(ch) != 0 || ch == L'_'; }
+
+// Whole-word means "no word character immediately before or after": the cheap
+// definition every editor uses, and it needs no locale tables of its own.
+bool IsWholeWordMatch(const std::wstring& text, size_t at, size_t length) {
+    if (at > 0 && IsWordChar(text[at - 1])) return false;
+    const size_t end = at + length;
+    return end >= text.size() || !IsWordChar(text[end]);
+}
+
+// A line number for the match counter. Counting newlines is O(n) per pass, which is
+// fine for the sizes this sample holds and keeps the offsets as the only state.
+size_t LineOfOffset(const std::wstring& text, size_t at) {
+    return 1 + static_cast<size_t>(std::count(text.begin(), text.begin() + std::min(at, text.size()),
+                                              L'\n'));
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -45,7 +73,9 @@ std::wstring FileNameOf(const std::wstring& path) {
 EditorVm::EditorVm()
     : closeObserver_(std::make_unique<CloseObserver>(this)),
       promptObserver_(std::make_unique<PromptObserver>(this)),
-      contentObserver_(std::make_unique<ContentObserver>(this)) {
+      contentObserver_(std::make_unique<ContentObserver>(this)),
+      findQueryObserver_(std::make_unique<FindObserver>([this] { RecomputeFind(false); })),
+      findSwitchObserver_(std::make_unique<FindObserver>([this] { RecomputeFind(false); })) {
     NewCommand.Set(std::make_shared<wui::RelayCommand>([this] { NewDocument(); }));
     OpenCommand.Set(std::make_shared<wui::RelayCommand>([this] { OpenDocument(); }));
     // Save is the one command with a real precondition. Letting it be disabled is
@@ -57,6 +87,15 @@ EditorVm::EditorVm()
     CloseTabCommand.Set(std::make_shared<wui::RelayCommand>([this] { CloseActiveDocument(); }));
     ReopenCommand.Set(std::make_shared<wui::RelayCommand>(
         [this] { return lastClosed_ != nullptr; }, [this] { ReopenLastClosed(); }));
+
+    // The find strip's six intents. None of them is a callback into the control: the
+    // page decides what "next" means, which is what keeps the bar reusable.
+    FindCommand.Set(std::make_shared<wui::RelayCommand>([this] { OpenFind(); }));
+    FindNextCommand.Set(std::make_shared<wui::RelayCommand>([this] { FindNext(); }));
+    FindPreviousCommand.Set(std::make_shared<wui::RelayCommand>([this] { FindPrevious(); }));
+    ReplaceCommand.Set(std::make_shared<wui::RelayCommand>([this] { ReplaceCurrent(); }));
+    ReplaceAllCommand.Set(std::make_shared<wui::RelayCommand>([this] { ReplaceAll(); }));
+    CloseFindCommand.Set(std::make_shared<wui::RelayCommand>([this] { CloseFind(); }));
     // Four explicit commands instead of a parameterised one: RelayCommand has no
     // CommandParameter, and a menu item is a row with a command, not a form.
     Font12Command.Set(std::make_shared<wui::RelayCommand>([this] { SetFontSize(12); }));
@@ -71,7 +110,15 @@ EditorVm::EditorVm()
     Make("ActiveContent", ActiveContent);
     Make("ActivePath", ActivePath);
     Make("StatusText", StatusText);
+    Make("StatusInfo", StatusInfo);
     Make("WindowTitle", WindowTitle);
+    Make("FindOpen", FindOpen);
+    Make("FindQuery", FindQuery);
+    Make("FindReplacement", FindReplacement);
+    Make("FindMatchCase", FindMatchCase);
+    Make("FindWholeWord", FindWholeWord);
+    Make("FindUseRegex", FindUseRegex);
+    Make("FindStatus", FindStatus);
     Make("PromptOpen", PromptOpen);
     Make("PromptTitle", PromptTitle);
     Make("PromptMessage", PromptMessage);
@@ -85,6 +132,12 @@ EditorVm::EditorVm()
     Make("SaveAsCommand", SaveAsCommand);
     Make("CloseTabCommand", CloseTabCommand);
     Make("ReopenCommand", ReopenCommand);
+    Make("FindCommand", FindCommand);
+    Make("FindNextCommand", FindNextCommand);
+    Make("FindPreviousCommand", FindPreviousCommand);
+    Make("ReplaceCommand", ReplaceCommand);
+    Make("ReplaceAllCommand", ReplaceAllCommand);
+    Make("CloseFindCommand", CloseFindCommand);
     Make("Font12Command", Font12Command);
     Make("Font14Command", Font14Command);
     Make("Font16Command", Font16Command);
@@ -98,6 +151,10 @@ EditorVm::EditorVm()
     CloseRequested.Subscribe(closeObserver_.get());
     PromptResult.Subscribe(promptObserver_.get());
     ActiveContent.Subscribe(contentObserver_.get());
+    FindQuery.Subscribe(findQueryObserver_.get());
+    FindMatchCase.Subscribe(findSwitchObserver_.get());
+    FindWholeWord.Subscribe(findSwitchObserver_.get());
+    FindUseRegex.Subscribe(findSwitchObserver_.get());
 }
 
 EditorVm::~EditorVm() {
@@ -105,20 +162,43 @@ EditorVm::~EditorVm() {
     CloseRequested.Unsubscribe(closeObserver_.get());
     PromptResult.Unsubscribe(promptObserver_.get());
     ActiveContent.Unsubscribe(contentObserver_.get());
+    FindQuery.Unsubscribe(findQueryObserver_.get());
+    FindMatchCase.Unsubscribe(findSwitchObserver_.get());
+    FindWholeWord.Unsubscribe(findSwitchObserver_.get());
+    FindUseRegex.Unsubscribe(findSwitchObserver_.get());
 }
 
 void EditorVm::SeedDocuments() {
     docs_ = std::make_shared<wui::ObservableList<Document>>();
     Documents.Set(std::static_pointer_cast<wui::RefObject>(docs_));
 
+    // Real text, not placeholders: the find strip needs something to find, the
+    // status strip needs a path long enough to be narrowed, and the tab strip's
+    // dirty dot needs a document that is worth not losing.
     AddDocument(L"Untitled 1", L"",
                 L"Type here. This tab starts clean, and starts asking as soon as\n"
-                L"you change it: closing it will then prompt before discarding.\n");
+                L"you change it: closing it will then prompt before discarding.\n"
+                L"\n"
+                L"The document is the single source of truth. Everything on this\n"
+                L"page -- the tab strip, the find strip and the status strip --\n"
+                L"reads the same text.\n");
     AddDocument(L"notes.txt", L"",
-                L"A second document, so switching tabs has something to switch to.\n");
+                L"Meeting notes\n"
+                L"\n"
+                L"- The document is the model. Typing writes the document's text and\n"
+                L"  the tab strip marks the document as modified.\n"
+                L"- Find and replace act on the same document, which is why replacing\n"
+                L"  a match also raises the dirty dot: there is no second copy.\n"
+                L"- A search hit is an offset into the document, so every edit moves\n"
+                L"  the hits and the strip recounts them.\n");
     AddDocument(L"README.txt", L"",
-                L"The tab strip is data: ItemsSource + SelectedIndex + CloseRequested.\n"
-                L"Try the File menu, the toolbar, and closing a tab with edits.\n");
+                L"Every capability the framework grew for real applications meets\n"
+                L"here: a menu bar, a command bar that overflows when the window\n"
+                L"narrows, a tab strip, a find strip and a status strip.\n"
+                L"\n"
+                L"Try this: press Find, type \"document\", and watch the counter in\n"
+                L"the strip. Next and previous cycle the hits, and the line number\n"
+                L"tells you where the current document match sits.\n");
 
     ActiveIndex.Set(0);
     SyncActive();
@@ -175,6 +255,9 @@ void EditorVm::SyncActive() {
         WindowTitle.Set(L"Werfs Editor");
     }
     RefreshProperties();
+    // A tab switch swaps the whole text under the find strip: the old offsets point
+    // into a different document, so the search has to run again.
+    if (FindOpen.Get()) RecomputeFind(false);
     syncing_ = false;
 }
 
@@ -183,21 +266,159 @@ void EditorVm::SetFontSize(int size) {
     if (EditorFontSize.Get() == clamped) return;
     EditorFontSize.Set(clamped);
     FontSizeLabel.Set(L"Content font size (" + std::to_wstring(clamped) + L" pt)");
+    RefreshProperties(); // the right status segment reports the size
 }
 
 void EditorVm::RefreshProperties() {
     auto doc = ActiveDoc();
     CanSave.Set(doc != nullptr);
 
+    // Two segments, two jobs: the left one is the document's identity and can be
+    // arbitrarily long (the strip narrows it), the right one is a short always-present
+    // summary that must never be pushed off the edge.
     std::wstring status;
     if (doc) {
         status = doc->HasPath() ? doc->Path.Get() : std::wstring(L"New document");
         status += doc->IsDirty.Get() ? L"  \u2014  modified" : L"  \u2014  saved";
-        status += L"   |   " + std::to_wstring(docs_ ? docs_->Count() : 0) + L" tab(s) open";
     } else {
         status = L"No document open. Use File \u203a New.";
     }
     StatusText.Set(status);
+    StatusInfo.Set(std::to_wstring(docs_ ? docs_->Count() : 0) + L" tab(s)   \u00b7   " +
+                   std::to_wstring(EditorFontSize.Get()) + L" pt");
+}
+
+// ---------------------------------------------------------------------------
+// EditorVm: find / replace
+//
+// The control carries the inputs and the buttons; everything a document editor
+// knows -- where the text is, what a match is, what replace writes -- lives here.
+// The matches are plain offsets, so this whole section runs headlessly.
+// ---------------------------------------------------------------------------
+void EditorVm::OpenFind() {
+    FindOpen.Set(true);
+    RecomputeFind(false);
+}
+
+void EditorVm::CloseFind() {
+    FindOpen.Set(false);
+    hits_.clear();
+    matchIndex_ = 0;
+    FindStatus.Set(L"");
+}
+
+void EditorVm::RecomputeFind(bool keepCursor) {
+    const int previous = matchIndex_;
+    hits_.clear();
+    if (!FindOpen.Get()) {
+        FindStatus.Set(L"");
+        return;
+    }
+    const std::wstring text = ActiveContent.Get();
+    const std::wstring query = FindQuery.Get();
+    if (query.empty()) {
+        FindStatus.Set(L"Type to search");
+        return;
+    }
+    // A ceiling, not a promise: the status counter has to stay cheap even if a
+    // pathological query matches every character.
+    constexpr size_t kMaxHits = 2000;
+
+    if (FindUseRegex.Get()) {
+        try {
+            const auto flags = FindMatchCase.Get()
+                ? std::regex_constants::ECMAScript
+                : (std::regex_constants::ECMAScript | std::regex_constants::icase);
+            const std::wregex re(query, flags);
+            for (std::wsregex_iterator it(text.begin(), text.end(), re), end; it != end; ++it) {
+                hits_.push_back(FindHit{static_cast<size_t>(it->position()),
+                                        static_cast<size_t>(it->length())});
+                if (hits_.size() >= kMaxHits) break;
+            }
+        } catch (const std::regex_error&) {
+            hits_.clear();
+            FindStatus.Set(L"Invalid pattern");
+            return;
+        }
+    } else {
+        // Fold both sides so offsets in the folded copy still address the original:
+        // towlower is per character here, and that is the only reason that holds.
+        const std::wstring hay = FindMatchCase.Get() ? text : FoldCase(text);
+        const std::wstring needle = FindMatchCase.Get() ? query : FoldCase(query);
+        for (size_t at = hay.find(needle); at != std::wstring::npos;
+             at = hay.find(needle, at + 1)) {
+            if (!FindWholeWord.Get() || IsWholeWordMatch(text, at, needle.size())) {
+                hits_.push_back(FindHit{at, needle.size()});
+                if (hits_.size() >= kMaxHits) break;
+            }
+        }
+    }
+
+    if (hits_.empty()) {
+        matchIndex_ = 0;
+        FindStatus.Set(L"No matches");
+        return;
+    }
+    matchIndex_ = keepCursor ? std::min(previous, static_cast<int>(hits_.size()) - 1) : 0;
+    RefreshFindStatus();
+}
+
+void EditorVm::RefreshFindStatus() {
+    if (hits_.empty()) return;
+    const std::wstring text = ActiveContent.Get();
+    const size_t at = hits_[static_cast<size_t>(matchIndex_)].at;
+    FindStatus.Set(std::to_wstring(matchIndex_ + 1) + L" / " + std::to_wstring(hits_.size()) +
+                   L"   \u00b7   line " + std::to_wstring(LineOfOffset(text, at)));
+}
+
+void EditorVm::FindNext() {
+    if (hits_.empty()) return;
+    matchIndex_ = (matchIndex_ + 1) % static_cast<int>(hits_.size());
+    RefreshFindStatus();
+}
+
+void EditorVm::FindPrevious() {
+    if (hits_.empty()) return;
+    matchIndex_ = (matchIndex_ + static_cast<int>(hits_.size()) - 1) %
+                  static_cast<int>(hits_.size());
+    RefreshFindStatus();
+}
+
+void EditorVm::ApplyText(const std::wstring& text) {
+    // Same channel typing uses, so the document's derived dirty flag and the status
+    // line follow without a second, easily-forgotten path.
+    if (auto doc = ActiveDoc()) doc->SetContent(text);
+    ActiveContent.Set(text);
+    RefreshProperties();
+    RecomputeFind(true);
+}
+
+void EditorVm::ReplaceCurrent() {
+    if (hits_.empty()) return;
+    std::wstring text = ActiveContent.Get();
+    const FindHit hit = hits_[static_cast<size_t>(matchIndex_)];
+    if (hit.at > text.size() || hit.at + hit.length > text.size()) return;
+    text.replace(hit.at, hit.length, FindReplacement.Get());
+    ApplyText(text);
+}
+
+void EditorVm::ReplaceAll() {
+    if (hits_.empty()) return;
+    const std::wstring text = ActiveContent.Get();
+    const std::wstring replacement = FindReplacement.Get();
+    std::wstring out;
+    out.reserve(text.size());
+    size_t cursor = 0;
+    for (const FindHit& hit : hits_) {
+        // Overlapping hits (a regex can produce them) are applied left to right and
+        // the later one is skipped rather than fighting the first.
+        if (hit.at < cursor) continue;
+        out.append(text, cursor, hit.at - cursor);
+        out += replacement;
+        cursor = hit.at + hit.length;
+    }
+    out.append(text, cursor, std::wstring::npos);
+    ApplyText(out);
 }
 
 // ---------------------------------------------------------------------------
@@ -436,6 +657,8 @@ void EditorVm::ContentObserver::OnSourceChanged(const wui::Value& value) {
     doc->SetContent(value.text);
     // The status line reports "saved"/"modified", so it has to follow.
     owner_->RefreshProperties();
+    // Match offsets address THIS text; an edit moves them, so the search re-runs.
+    owner_->RecomputeFind(true);
 }
 
 void EditorVm::OnCloseRequestedImpl() {

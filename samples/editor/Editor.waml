@@ -10,9 +10,12 @@
     2  CommandBar     New / Open / Save / Close / Reopen + overflow when narrow
     3  TabView        three documents: switch, close (×), new (+), dirty dot
     4  Editor area    a TextBox bound TwoWay to the active document
-    5  Status line    path, saved-or-modified, tab count
-    6  ContentDialog  "save / discard / cancel" when closing a changed tab
-    7  File dialogs   File ▸ Open and Save As are real IFileDialog calls
+    5  Find strip     a FindReplaceBar: query in, matches out, and the page decides
+                      what "next" and "replace" mean
+    6  Status line    a StatusBar: the path on the left (it ellipsises when narrow),
+                      the tab count and font size pinned to the right
+    7  ContentDialog  "save / discard / cancel" when closing a changed tab
+    8  File dialogs   File ▸ Open and Save As are real IFileDialog calls
 
   Bound to sample::EditorVm in EditorVm.h.
 
@@ -28,7 +31,7 @@
      clearer than nesting panels.
 -->
 <Page Background="AppBackground" Padding="0">
-  <Grid RowDefinitions="Auto,Auto,*,Auto" ColumnDefinitions="1*">
+  <Grid RowDefinitions="Auto,Auto,*,Auto,Auto" ColumnDefinitions="1*">
 
     <!-- ============ Styles ============ -->
     <!--
@@ -81,6 +84,16 @@
       <Setter Property="TextWrapping" Value="Wrap"/>
     </Style>
 
+    <!-- The status strip is ONE line by contract: a segment that does not fit is
+         narrowed, and TextTrimming is what turns that into an ellipsis. This is
+         deliberately not the Caption style above, which wraps. -->
+    <Style x:Key="StatusCaption" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="Foreground" Value="TextSecondary"/>
+      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+
     <!-- ============ 1. Menu bar ============ -->
     <MenuBar Grid.Row="0" Height="34" Background="CardBackground">
       <MenuBarItem Title="File">
@@ -106,6 +119,11 @@
       </MenuBarItem>
       <MenuBarItem Title="Edit">
         <MenuFlyout>
+          <!-- The strip is opened by the PAGE (a bound bool), never by the control:
+               "where does the panel live" is a layout decision the page owns. -->
+          <MenuFlyoutItem Text="Find and replace…" Hint="Ctrl+F"
+                          Command="{Binding FindCommand}"/>
+          <MenuFlyoutSeparator/>
           <MenuFlyoutItem Text="Undo"  Hint="Ctrl+Z"/>
           <MenuFlyoutSeparator/>
           <MenuFlyoutItem Text="Cut"   Hint="Ctrl+X"/>
@@ -157,6 +175,8 @@
                     Command="{Binding CloseTabCommand}" ToolTip="Close the active tab"/>
       <AppBarButton Icon="↺" Label="Reopen" Style="{StaticResource ToolButton}"
                     Command="{Binding ReopenCommand}" ToolTip="Reopen the last closed document"/>
+      <AppBarButton Icon="⌕" Label="Find"  Style="{StaticResource ToolButton}"
+                    Command="{Binding FindCommand}" ToolTip="Find and replace in the active document"/>
     </CommandBar>
 
     <!-- ============ 3 + 4. Tabs holding the editor area ============ -->
@@ -170,7 +190,7 @@
              SelectedIndex="{Binding ActiveIndex, Mode=TwoWay}"
              CloseRequested="{Binding CloseRequested, Mode=TwoWay}"
              AddCommand="{Binding NewCommand}"
-             Background="CardBackground" Padding="0" Height="420">
+             Background="CardBackground" Padding="0">
       <Grid RowDefinitions="*,Auto" ColumnDefinitions="1*" Padding="14">
         <Border Grid.Row="0" Style="{StaticResource EditorSurface}">
           <!-- TwoWay: typing reaches the document, and switching tabs pushes the new
@@ -185,11 +205,39 @@
       </Grid>
     </TabView>
 
-    <!-- ============ 5. Status line ============ -->
-    <Border Grid.Row="3" Style="{StaticResource Surface}" BorderThickness="0,1,0,0"
-            Padding="{StaticResource StatusPad}">
-      <TextBlock Text="{Binding StatusText}" Style="{StaticResource Caption}"/>
-    </Border>
+    <!-- ============ 5. Find strip ============ -->
+    <!-- Composed from ordinary controls (two TextBoxes, three toggles, five buttons),
+         so IME, selection, clipboard and EnterCommand are the real TextBox's -- there
+         is no second text-editing implementation here. The bar publishes Query and the
+         switches and runs the page's commands; the search itself lives in EditorVm.
+
+         Visibility is a bound bool, so the PAGE decides whether the strip is open;
+         Escape inside the strip runs CloseCommand, which is the same decision. -->
+    <FindReplaceBar Grid.Row="3"
+                    Query="{Binding FindQuery, Mode=TwoWay}"
+                    Replacement="{Binding FindReplacement, Mode=TwoWay}"
+                    MatchCase="{Binding FindMatchCase, Mode=TwoWay}"
+                    WholeWord="{Binding FindWholeWord, Mode=TwoWay}"
+                    UseRegex="{Binding FindUseRegex, Mode=TwoWay}"
+                    StatusText="{Binding FindStatus}"
+                    FindNextCommand="{Binding FindNextCommand}"
+                    FindPreviousCommand="{Binding FindPreviousCommand}"
+                    ReplaceCommand="{Binding ReplaceCommand}"
+                    ReplaceAllCommand="{Binding ReplaceAllCommand}"
+                    CloseCommand="{Binding CloseFindCommand}"
+                    Visibility="{Binding FindOpen, Converter=BoolToVisibility}"
+                    Padding="14,6,14,6"/>
+
+    <!-- ============ 6. Status line ============ -->
+    <!-- A StatusBar, not Border + TextBlock: the path segment can be arbitrarily long
+         and is narrowed (then ellipsised) when the window shrinks, while the summary
+         on the right is laid out from the right edge and never gets pushed off. -->
+    <StatusBar Grid.Row="4" Background="CardBackground" BorderThickness="0,1,0,0"
+               BorderBrush="CardBorder" Padding="{StaticResource StatusPad}" Spacing="16">
+      <TextBlock Text="{Binding StatusText}" Style="{StaticResource StatusCaption}"/>
+      <TextBlock Text="{Binding StatusInfo}" Style="{StaticResource StatusCaption}"
+                 HorizontalAlignment="Right"/>
+    </StatusBar>
 
     <!-- ============ 6. Unsaved-changes prompt ============ -->
     <!--
