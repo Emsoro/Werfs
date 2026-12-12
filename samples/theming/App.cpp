@@ -7,10 +7,25 @@
 #include "SampleHost.h"
 #include "ThemingResource.h" // IDR_WAML_THEMING
 #include "ThemingVm.h"
+#include "Widget.h"
 
 #include <windows.h>
 
 #include <memory>
+
+namespace {
+
+wui::Widget* g_root = nullptr;
+
+// The strip the page draws as its title bar is the window's caption, except where a
+// control sits: the hit test walks the widget tree, so the buttons stay clickable.
+bool TitleBarDragArea(const wui::Point& point) {
+    if (!g_root) return true;
+    wui::Widget* hit = g_root->HitTest(point);
+    return hit == nullptr || !hit->Focusable();
+}
+
+} // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     sample::HostOptions options;
@@ -23,6 +38,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     options.themeProperty = L"IsDarkTheme";
     options.widthDip = 720.0f;
     options.heightDip = 900.0f;
+
+    // Borderless: the page draws the caption (38 DIP, matching the first Grid row in
+    // Theming.waml), so a theme switch is also a title-bar switch. Everything else --
+    // snap, resize edges, double-click to maximise, the DWM shadow -- stays Windows'.
+    options.borderless = true;
+    options.titleBarHeightDip = 38.0f;
+    options.titleBarDragTest = &TitleBarDragArea;
+    options.onRootCreated = [](wui::Widget* root) { g_root = root; };
 
     // The page cycles the THEME REGISTRY (Light, Dark + the seven editor skins that
     // came back from Jmark, plus anything a consumer registers). Selecting one is a

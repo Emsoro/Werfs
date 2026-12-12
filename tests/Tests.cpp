@@ -6788,15 +6788,15 @@ TEST("theme: built-ins are registered, replaceable, and selectable by name") {
     ThemeRegistry& registry = ThemeRegistry::Instance();
     CHECK(registry.Find("light") != nullptr);   // ids are case-insensitive
     CHECK(registry.Find("Dark") != nullptr);
-    for (const char* id : {"Paper", "Mint", "Neon", "Bloom", "Lilac", "Mocha", "Obsidian"}) {
+    for (const char* id : {"Paper", "Mint", "Neon", "Bloom", "Lilac", "Mocha", "Luxury"}) {
         CHECK(registry.Find(id) != nullptr);
     }
     CHECK(registry.All().size() >= 9);
     // Cycle order is registration order, and the seven editor skins follow Dark.
     CHECK(registry.All()[2].id == "Paper");
-    const ThemeDef* obsidian = registry.Find("Obsidian");
-    CHECK(obsidian != nullptr);
-    if (obsidian) CHECK(obsidian->dark);
+    const ThemeDef* luxury = registry.Find("Luxury");
+    CHECK(luxury != nullptr);
+    if (luxury) CHECK(luxury->dark);
 
     // A consumer palette is just data: register it, then ask for it by name.
     ThemeDef own;

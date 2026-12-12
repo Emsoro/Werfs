@@ -20,7 +20,7 @@ namespace wui {
 
 // One registered look.
 struct ThemeDef {
-    // Stable key, compared case-insensitively: "Light", "Dark", "Paper", "Obsidian".
+    // Stable key, compared case-insensitively: "Light", "Dark", "Paper", "Luxury".
     std::string id;
     // Display name. Consumers that localise re-register the entry with their own.
     std::wstring name;
@@ -43,8 +43,9 @@ ThemePalette PaletteFromHex(unsigned appBg, unsigned cardBg, unsigned border, un
 // Process-wide theme table.
 //
 // Built-ins, in cycle order (the order a "next theme" button walks):
-//   Light, Dark, Paper, Mint, Neon, Bloom, Lilac, Mocha, Obsidian
-// The last seven are the looks that came back from Jmark; Obsidian is the dark one.
+//   Light, Dark, Paper, Mint, Neon, Bloom, Lilac, Mocha, Luxury
+// The last seven are the looks that came back from Jmark; Luxury (formerly Obsidian)
+// is the dark one.
 //
 // Registration replaces an entry with the same id, so a consumer can restyle a
 // built-in (or give it a localised name) without the framework growing a second

@@ -6,6 +6,17 @@
 // (`IsDarkTheme`) to pick the palette. That is the entire contract.
 #pragma once
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+// winuser.h maps DrawText onto DrawTextW; the framework declares a method with that
+// name, so the macro has to go before any framework header is parsed.
+#undef DrawText
+
 #include "Mvvm.h"
 #include "Theme.h"
 
@@ -26,6 +37,20 @@ public:
         // never needs a palette or a host handle of its own.
         next_.Set(std::make_shared<wui::RelayCommand>([this] { NextTheme(); }));
 
+        // Window chrome commands: the page draws its own title bar, so it owns the
+        // buttons. Same three lines as samples/showcase -- Windows owns snapping,
+        // maximising and the shadow; the page owns the pixels.
+        minimize_.Set(std::make_shared<wui::RelayCommand>([] {
+            if (HWND hwnd = GetActiveWindow()) ShowWindow(hwnd, SW_MINIMIZE);
+        }));
+        maximize_.Set(std::make_shared<wui::RelayCommand>([] {
+            if (HWND hwnd = GetActiveWindow())
+                ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+        }));
+        close_.Set(std::make_shared<wui::RelayCommand>([] {
+            if (HWND hwnd = GetActiveWindow()) PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }));
+
         Make("Heading", Heading);
         Make("Blurb", Blurb);
         Make("IsDarkTheme", IsDarkTheme);
@@ -34,6 +59,9 @@ public:
         Make("ToggleThemeCommand", toggle_);
         Make("ThemeName", ThemeName);
         Make("NextThemeCommand", next_);
+        Make("MinimizeCommand", minimize_);
+        Make("MaximizeCommand", maximize_);
+        Make("CloseCommand", close_);
 
         // The labels are derived, so they are updated from the one source of
         // truth rather than at each assignment site.
@@ -87,6 +115,9 @@ public:
 private:
     wui::ObservableProperty<wui::RefPtr> toggle_{"ToggleThemeCommand"};
     wui::ObservableProperty<wui::RefPtr> next_{"NextThemeCommand"};
+    wui::ObservableProperty<wui::RefPtr> minimize_{"MinimizeCommand"};
+    wui::ObservableProperty<wui::RefPtr> maximize_{"MaximizeCommand"};
+    wui::ObservableProperty<wui::RefPtr> close_{"CloseCommand"};
 };
 
 } // namespace sample

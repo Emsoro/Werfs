@@ -9,7 +9,35 @@
   Bound to sample::ThemingVm in ThemingVm.h.
 -->
 <Page Background="AppBackground" Padding="0">
-  <ScrollViewer>
+  <Grid RowDefinitions="38,*">
+    <!-- Page-drawn title bar. This sample runs borderless (App.cpp sets it), so the
+         strip above the page content IS the window's caption: the host reports
+         HTCAPTION over it, and the buttons here are ordinary Buttons with Commands.
+         Watching it switch themes is the point -- the caption surface is
+         CardBackground, so it follows every registered palette. -->
+    <Grid Grid.Row="0" Background="CardBackground" ColumnDefinitions="*,Auto">
+      <StackPanel Orientation="Horizontal" Spacing="8" Padding="14,0,0,0"
+                  VerticalAlignment="Center">
+        <Shape Kind="Rectangle" ShapeWidth="14" ShapeHeight="14" CornerRadius="4"
+               Fill="Accent"/>
+        <TextBlock Text="Werfs — Theming" FontSize="12.5" FontWeight="SemiBold"
+                   Foreground="TextPrimary"/>
+        <TextBlock Text="{Binding ThemeName}" FontSize="11" Foreground="TextSecondary"
+                   VerticalAlignment="Center"/>
+      </StackPanel>
+      <StackPanel Grid.Column="1" Orientation="Horizontal">
+        <Button Content="—" FontSize="10" Width="46" Height="38" Padding="0,0,0,2"
+                CornerRadius="0" BorderThickness="0" Background="CardBackground"
+                Foreground="TextPrimary" Command="{Binding MinimizeCommand}"/>
+        <Button Content="□" FontSize="22" Width="46" Height="38" Padding="0,0,0,7.5"
+                CornerRadius="0" BorderThickness="0" Background="CardBackground"
+                Foreground="TextPrimary" Command="{Binding MaximizeCommand}"/>
+        <Button Content="✕" FontSize="15.5" Width="46" Height="38" Padding="0,0,0,1.5"
+                CornerRadius="0" BorderThickness="0" Background="CardBackground"
+                Foreground="TextPrimary" Command="{Binding CloseCommand}"/>
+      </StackPanel>
+    </Grid>
+    <ScrollViewer Grid.Row="1">
     <StackPanel Orientation="Vertical" Margin="24" Spacing="16">
 
       <!-- ================= Header ================= -->
@@ -41,7 +69,7 @@
             <Button Content="Next theme" Command="{Binding NextThemeCommand}"/>
             <TextBlock Text="{Binding ThemeName}" FontSize="13" FontWeight="SemiBold"
                        Foreground="Accent" VerticalAlignment="Center"/>
-            <TextBlock Text="— from wui::ThemeRegistry (Light, Dark, Paper, Mint, Neon, Bloom, Lilac, Mocha, Obsidian)"
+            <TextBlock Text="— from wui::ThemeRegistry (Light, Dark, Paper, Mint, Neon, Bloom, Lilac, Mocha, Luxury)"
                        FontSize="12" Foreground="TextSecondary" VerticalAlignment="Center"
                        TextWrapping="Wrap"/>
           </StackPanel>
@@ -171,4 +199,5 @@
 
     </StackPanel>
   </ScrollViewer>
+  </Grid>
 </Page>

@@ -84,8 +84,9 @@ void AddBuiltins(std::vector<ThemeDef>& themes) {
     // The seven that came back from Jmark, in that application's cycle order. The
     // tables are the first-edition CSS variables (--bg / --bg-elevated / --line /
     // --text / --text-muted / --text-faint / --brand / --brand-on / --bg-sunken /
-    // --hover / --active / --selection). Obsidian is a couture palette rather than
-    // the Dracula it used to borrow: black page, ivory ink, antique-gold accent.
+    // --hover / --active / --selection). The dark one is Luxury (it used to be called
+    // Obsidian): a couture palette rather than the Dracula it borrowed -- black page,
+    // ivory ink, antique-gold accent.
     struct Skin {
         const char* id;
         const wchar_t* name;
@@ -113,7 +114,7 @@ void AddBuiltins(std::vector<ThemeDef>& themes) {
         {"Mocha", L"Mocha", false,
          0xFBF7F3, 0xFFFFFF, 0xF0E4D8, 0x3A2E26, 0x7A675A, 0x94816F,
          0x96563D, 0xFFFFFF, 0xF6EFE8, 0xF6EFE8, 0xEFE4D8, 0xF0DCCD},
-        {"Obsidian", L"Obsidian", true,
+        {"Luxury", L"Luxury", true,
          0x1A1A1A, 0x232019, 0x3B342A, 0xF5F0E8, 0xC3B394, 0x8C7F68,
          0xA88D5C, 0x1A1A1A, 0x201E1A, 0x2B2721, 0x3A342A, 0x453A26},
     };
