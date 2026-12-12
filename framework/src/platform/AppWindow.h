@@ -33,6 +33,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -177,6 +178,10 @@ public:
 
     void Invalidate();
     void SetTheme(ThemeKind kind);
+    // Switches to a registered theme by id (see core/Theme.h) and repaints. Returns
+    // false for an unknown id, leaving the current theme alone. This is the entry
+    // point for a consumer's own palettes: register them, then ask for one by name.
+    bool SetThemeId(std::string_view id);
 
     // Placement memory across runs. Restore is called automatically by Create
     // when WindowDesc::placementPath is set; these are for apps that keep their

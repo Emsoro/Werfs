@@ -4,6 +4,7 @@
 
 #include "Controls.h"
 #include "Chart.h"
+#include "Navigation.h"
 #include "Widget.h"
 
 #include <algorithm>
@@ -446,6 +447,32 @@ void TypeRegistry::RegisterBuiltins() {
         t->Prop("ReplaceAllCommand", VType::Ref, Value::Null(), AffectsRender);
         t->Prop("CloseCommand", VType::Ref, Value::Null(), AffectsRender);
         add(t);
+    }
+    {
+        // Navigation panes: a file tree and an outline. Neither is bound to an
+        // ItemsSource -- their children come from a model the page fills (a directory
+        // listing, a heading list), not from an ObservableList of view items.
+        auto makePane = [](auto widget, const char* name) {
+            auto t = std::make_shared<TypeInfo>(name, ContentModel::None, [widget]() -> WidgetPtr {
+                return widget();
+            });
+            AddLayoutProps(*t);
+            t->Prop("ItemHeight", VType::Number, Value::Number(24), AffectsMeasure);
+            t->Prop("Indent", VType::Number, Value::Number(14), AffectsRender);
+            t->Prop("FontSize", VType::Number, Value::Number(12), AffectsMeasure);
+            t->Prop("Background", VType::Color,
+                    Value::MakeColor(Color{0, 0, 0, 0, Token::None}), AffectsRender,
+                    BindingMode::OneWay, true, true);
+            t->Prop("Foreground", VType::Color,
+                    Value::MakeColor(Color{0, 0, 0, 1, Token::TextSecondary}), AffectsRender,
+                    BindingMode::OneWay, true, true);
+            t->Prop("SelectionFill", VType::Color,
+                    Value::MakeColor(Color{0, 0, 0, 1, Token::ControlFill}), AffectsRender,
+                    BindingMode::OneWay, true, true);
+            return t;
+        };
+        add(makePane([] { return std::make_shared<FileTreeView>(); }, "wui/FileTreeView"));
+        add(makePane([] { return std::make_shared<OutlineView>(); }, "wui/OutlineView"));
     }
     {
         auto t = std::make_shared<TypeInfo>("wui/ListBox", ContentModel::None,

@@ -36,6 +36,7 @@
 #include "Mvvm.h"
 #include "Overlay.h"
 #include "TextInput.h"
+#include "Theme.h"
 #include "Types.h"
 #include "Widget.h"
 
@@ -443,10 +444,30 @@ bool AppWindow::SetRoot(std::shared_ptr<Widget> root, std::shared_ptr<RefObject>
 }
 
 void AppWindow::SetTheme(ThemeKind kind) {
-    if (!impl_ || impl_->theme == kind) return;
-    impl_->theme = kind;
+    if (!impl_) return;
+    // The two original looks are registry entries too, so there is exactly one place
+    // that says what the current theme is.
+    ThemeRegistry::Instance().SetCurrent(kind == ThemeKind::Dark ? "Dark" : "Light");
+    const ThemeKind next = kind;
+    if (impl_->theme == next) {
+        Invalidate();
+        return;
+    }
+    impl_->theme = next;
     if (impl_->root) impl_->root->Invalidate(AffectsRender);
     Invalidate();
+}
+
+bool AppWindow::SetThemeId(std::string_view id) {
+    if (!impl_) return false;
+    ThemeRegistry& registry = ThemeRegistry::Instance();
+    if (!registry.SetCurrent(id)) return false;
+    // A registered dark look must also flip the host's own dark flag: the palette
+    // does not cover captions, scrims or the D2D clear colour.
+    impl_->theme = registry.Current().dark ? ThemeKind::Dark : ThemeKind::Light;
+    if (impl_->root) impl_->root->Invalidate(AffectsRender);
+    Invalidate();
+    return true;
 }
 
 void AppWindow::Invalidate() {
@@ -487,8 +508,9 @@ bool AppWindow::Impl::Paint() {
     // Layout runs in DIPs, so the available size is the client size in DIPs.
     root->ForceLayout(Size{Dip(rc.right - rc.left), Dip(rc.bottom - rc.top)});
 
-    const ThemePalette palette =
-        hooks.paletteProvider ? *hooks.paletteProvider() : MakePalette(theme);
+    const ThemePalette palette = hooks.paletteProvider
+                                     ? *hooks.paletteProvider()
+                                     : ThemeRegistry::Instance().Current().palette;
     const Color bg = palette.colors[static_cast<int>(Token::AppBackground)];
     target->BeginDraw();
     target->Clear(D2D1::ColorF(bg.r, bg.g, bg.b, 1.0f));

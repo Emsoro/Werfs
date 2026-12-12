@@ -50,6 +50,10 @@ set(FRAMEWORK_SRC
     framework/src/core/Animation.cpp
     framework/src/core/VisualStates.cpp
     framework/src/core/TextInput.cpp
+    framework/src/core/TextBuffer.cpp
+    framework/src/core/Theme.cpp
+    framework/src/core/Highlight.cpp
+    framework/src/core/Navigation.cpp
     framework/src/mvvm/Binding.cpp
     framework/src/mvvm/Converters.cpp
     framework/src/waml/Diagnostics.cpp

@@ -10,13 +10,17 @@
 #include "Diagnostics.h"
 #include "Converters.h"
 #include "FileDialog.h"
+#include "Highlight.h"
 #include "Image.h"
 #include "Mvvm.h"
+#include "Navigation.h"
 #include "Overlay.h"
 #include "Resources.h"
 #include "SoftwareRender.h"
 #include "StyleTriggers.h"
+#include "TextBuffer.h"
 #include "TextInput.h"
+#include "Theme.h"
 #include "Types.h"
 #include "Waml.h"
 #include "Widget.h"
@@ -25,9 +29,12 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <functional>
+#include <map>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -6707,6 +6714,231 @@ TEST("findreplace: the composed controls are laid out in one row") {
         CHECK(child->Bounds().y >= f.bar->Bounds().y - 0.01f);
         CHECK(child->Bounds().Bottom() <= f.bar->Bounds().Bottom() + 0.01f);
     }
+}
+
+// ===========================================================================
+// Text buffer, themes, highlighting and the navigation panes
+// ===========================================================================
+TEST("textbuffer: edits across chunk boundaries match a plain string") {
+    // The whole point of the chunked buffer is that an edit never copies the file, so
+    // the only trustworthy assertion is "the visible bytes still equal a reference".
+    TextBuffer buf;
+    std::string reference;
+    for (int i = 0; i < 400; ++i) reference += "line " + std::to_string(i) + "\n";
+    buf.Assign(reference);
+    CHECK_EQ(buf.LineCount(), size_t(401));
+    CHECK_EQ(buf.LineCount(), static_cast<size_t>(std::count(reference.begin(), reference.end(), '\n')) + 1);
+    CHECK(buf.Line(3) == "line 3");
+    CHECK_EQ(buf.LineOf(buf.LineStart(3)), size_t(3));
+
+    uint32_t seed = 12345;
+    const auto rnd = [&seed](uint32_t n) {
+        seed = seed * 1664525u + 1013904223u;
+        return n == 0 ? 0u : seed % n;
+    };
+    for (int step = 0; step < 300; ++step) {
+        const size_t at = rnd(static_cast<uint32_t>(reference.size() + 1));
+        const size_t remove = rnd(static_cast<uint32_t>(
+            std::min<size_t>(20, reference.size() - at) + 1));
+        const std::string insert = rnd(2) == 0 ? std::string("abc\n") : std::string("Z");
+        buf.Edit(at, remove, insert);
+        reference.replace(at, remove, insert);
+    }
+    CHECK_EQ(buf.Size(), reference.size());
+    CHECK(buf.Slice(0, buf.Size()) == reference);
+    const size_t expectedLines =
+        static_cast<size_t>(std::count(reference.begin(), reference.end(), '\n')) + 1;
+    CHECK_EQ(buf.LineCount(), expectedLines);
+    // Every line start has to agree with a naive scan of the same bytes.
+    size_t cursor = 0;
+    for (size_t line = 0; line + 1 < buf.LineCount(); ++line) {
+        const size_t next = reference.find('\n', cursor);
+        CHECK(next != std::string::npos);
+        if (next == std::string::npos) break;
+        CHECK_EQ(buf.LineStart(line + 1), next + 1);
+        cursor = next + 1;
+    }
+}
+
+TEST("textbuffer: a snapshot keeps its own text, and code point search spans chunks") {
+    TextBuffer buf;
+    buf.Assign("hello world");
+    auto snapshot = buf.Snapshot();
+    buf.Edit(0, 5, "bye");
+    CHECK(snapshot->Text() == "hello world");
+    CHECK(buf.Slice(0, buf.Size()) == "bye world");
+    buf.Restore(snapshot);
+    CHECK(buf.Slice(0, buf.Size()) == "hello world");
+
+    // "a 中 b": three code points, two of them one byte.
+    TextBuffer utf8;
+    utf8.Assign("a\xE4\xB8\xAD" "b");
+    CHECK_EQ(utf8.CharCount(), size_t(3));
+    CHECK_EQ(utf8.NextCodePoint(1), size_t(4));
+    CHECK_EQ(utf8.PrevCodePoint(4), size_t(1));
+
+    // A needle that straddles the 4 KiB chunk boundary must still be found.
+    const std::string filler(4090, 'x');
+    utf8.Assign(filler + "needle" + filler);
+    CHECK_EQ(utf8.Find(0, "NEEDLE"), size_t(4090));
+    CHECK_EQ(utf8.Find(0, "absent"), std::string::npos);
+}
+
+TEST("theme: built-ins are registered, replaceable, and selectable by name") {
+    ThemeRegistry& registry = ThemeRegistry::Instance();
+    CHECK(registry.Find("light") != nullptr);   // ids are case-insensitive
+    CHECK(registry.Find("Dark") != nullptr);
+    for (const char* id : {"Paper", "Mint", "Neon", "Bloom", "Lilac", "Mocha", "Obsidian"}) {
+        CHECK(registry.Find(id) != nullptr);
+    }
+    CHECK(registry.All().size() >= 9);
+    // Cycle order is registration order, and the seven editor skins follow Dark.
+    CHECK(registry.All()[2].id == "Paper");
+    const ThemeDef* obsidian = registry.Find("Obsidian");
+    CHECK(obsidian != nullptr);
+    if (obsidian) CHECK(obsidian->dark);
+
+    // A consumer palette is just data: register it, then ask for it by name.
+    ThemeDef own;
+    own.id = "TestSkin";
+    own.name = L"Test";
+    own.dark = false;
+    own.palette = PaletteFromHex(0x112233, 0x223344, 0x334455, 0x101010, 0x404040, 0x808080,
+                                 0xAA3300, 0xFFFFFF, 0xE0E0E0, 0xD0D0D0, 0xC0C0C0, 0xB0B0B0);
+    CHECK(registry.Register(own) != nullptr);
+    CHECK(registry.SetCurrent("testskin"));
+    CHECK(registry.Current().id == "TestSkin");
+    CHECK(registry.Current().palette.colors[static_cast<int>(Token::Accent)].r > 0.6f);
+    // An unknown id leaves the current theme alone rather than falling back silently.
+    CHECK(!registry.SetCurrent("NoSuchTheme"));
+    CHECK(registry.Current().id == "TestSkin");
+    CHECK(registry.SetCurrent("Light"));
+}
+
+TEST("highlight: keywords, numbers and block comments carry across lines") {
+    ISyntaxHighlighter* cpp = LanguageRegistry::Instance().ForExtension("cpp");
+    CHECK(cpp != nullptr);
+    if (!cpp) return;
+    HighlightState state;
+    const auto spans = cpp->Line(L"int x = 42; // note", state);
+    CHECK(!spans.empty());
+    if (spans.empty()) return;
+    CHECK(spans[0].kind == SyntaxKind::Type);
+    CHECK_EQ(spans[0].length, size_t(3));
+    bool number = false;
+    bool comment = false;
+    for (const auto& span : spans) {
+        if (span.kind == SyntaxKind::Number) number = true;
+        if (span.kind == SyntaxKind::Comment) comment = true;
+    }
+    CHECK(number);
+    CHECK(comment);
+
+    cpp->Line(L"/* open", state);
+    CHECK(InBlockComment(state));
+    const auto second = cpp->Line(L"still comment */ int y;", state);
+    CHECK(!InBlockComment(state));
+    CHECK(!second.empty() && second[0].kind == SyntaxKind::Comment);
+
+    // Extension lookup ignores the leading dot and the case.
+    CHECK(LanguageRegistry::Instance().ForExtension(".CPP") != nullptr);
+    CHECK(LanguageRegistry::Instance().ForId("PYTHON") != nullptr);
+
+    // A consumer language: keywords are data, and '#' is its line comment.
+    KeywordSet set;
+    set.keywords = {std::wstring(L"let")};
+    set.hashPreproc = true;
+    CHECK(LanguageRegistry::Instance().Register("Demo", {"demo"},
+                                                std::make_unique<KeywordHighlighter>(set)) != nullptr);
+    ISyntaxHighlighter* demo = LanguageRegistry::Instance().ForExtension("demo");
+    CHECK(demo != nullptr);
+    if (!demo) return;
+    HighlightState demoState;
+    const auto line = demo->Line(L"let x # rest", demoState);
+    CHECK(!line.empty() && line[0].kind == SyntaxKind::Keyword);
+    CHECK(!line.empty() && line.back().kind == SyntaxKind::Preproc);
+}
+
+namespace {
+
+// A fixed directory tree: no disk, no permissions, no flakiness.
+class FakeFileSystem final : public IFileSystem {
+public:
+    bool List(const std::wstring& dir, std::vector<FileEntry>& out) const override {
+        const auto it = dirs.find(dir);
+        if (it == dirs.end()) return false;
+        out.insert(out.end(), it->second.begin(), it->second.end());
+        return true;
+    }
+    std::map<std::wstring, std::vector<FileEntry>> dirs;
+};
+
+} // namespace
+
+TEST("filetree: expanded folders flatten, and the filter keeps only listed extensions") {
+    FakeFileSystem fs;
+    fs.dirs[L"root"] = {{L"root/a.md", L"a.md", false},
+                        {L"root/b.txt", L"b.txt", false},
+                        {L"root/sub", L"sub", true}};
+    fs.dirs[L"root/sub"] = {{L"root/sub/c.md", L"c.md", false}};
+    FileSystem::Set(&fs);
+
+    FileTreeModel model;
+    model.SetExtensions({std::wstring(L".MD")});   // dot and case do not matter
+    model.SetRoot(L"root");
+    CHECK_EQ(model.Rows().size(), size_t(2));   // a.md + sub; b.txt filtered out
+    model.Toggle(L"root/sub");
+    CHECK_EQ(model.Rows().size(), size_t(3));
+    CHECK_EQ(model.Rows()[2].depth, 1);
+    CHECK(model.IsExpanded(L"root/sub"));
+    model.Toggle(L"root/sub");
+    CHECK_EQ(model.Rows().size(), size_t(2));
+    CHECK(!model.IsExpanded(L"root/sub"));
+    FileSystem::Set(nullptr);
+}
+
+TEST("filetree: clicking a folder toggles it, clicking a file reports a path") {
+    FakeFileSystem fs;
+    fs.dirs[L"root"] = {{L"root/a.md", L"a.md", false}, {L"root/sub", L"sub", true}};
+    fs.dirs[L"root/sub"] = {{L"root/sub/c.md", L"c.md", false}};
+    FileSystem::Set(&fs);
+
+    FileTreeView view;
+    std::wstring opened;
+    view.OnOpen = [&opened](const std::wstring& path) { opened = path; };
+    view.SetModel(std::make_shared<FileTreeModel>());
+    view.Model()->SetExtensions({std::wstring(L"md")});
+    view.SetRoot(L"root");
+    view.ForceLayout(Size{220, 160});
+    CHECK_EQ(view.RowCount(), size_t(2));
+    CHECK_NEAR(view.RowBounds(1).y, 24.0f, 0.5);   // default pitch
+
+    // Row 1 is the folder: a click expands it in place.
+    view.OnPointerDown(Point{10, 30});
+    view.OnPointerUp(Point{10, 30});
+    CHECK_EQ(view.RowCount(), size_t(3));
+    CHECK(view.Model()->IsExpanded(L"root/sub"));
+
+    // Row 0 is the file: it opens rather than toggling.
+    view.OnPointerDown(Point{10, 6});
+    view.OnPointerUp(Point{10, 6});
+    CHECK(opened == L"root/a.md");
+    FileSystem::Set(nullptr);
+}
+
+TEST("outline: rows indent by heading level and a click reports its line") {
+    OutlineView view;
+    size_t jumped = static_cast<size_t>(-1);
+    view.OnJump = [&jumped](size_t line) { jumped = line; };
+    view.SetEntries({{L"One", 0, 10}, {L"Two", 2, 42}});
+    view.ForceLayout(Size{220, 160});
+    CHECK_EQ(view.RowCount(), size_t(2));
+    CHECK_NEAR(view.RowBounds(1).y, 24.0f, 0.5);
+    // Row 1 is the deeper heading; choosing it reports its line, not its index.
+    view.OnPointerDown(Point{10, 30});
+    view.OnPointerUp(Point{10, 30});
+    CHECK_EQ(jumped, size_t(42));
+    CHECK_EQ(view.SelectedIndex(), 1);
 }
 
 // ===========================================================================
