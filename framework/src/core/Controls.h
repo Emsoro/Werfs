@@ -1532,6 +1532,10 @@ private:
     int slotCloseAll_ = -1;
     void ShowContextMenu(int index, const Point& anchor);
 
+    // False hides the + affordance and stops reserving strip space for it, for
+    // fixed tab sets that cannot add another page (e.g. a side pane's tabs).
+    bool AddButtonVisible() const;
+
     // Which tab (or the + button) the pointer is over. The skins that show a hover
     // surface need it; tracking it here rather than in the paint path keeps one
     // hit-test geometry (TabBounds) for both input and drawing.

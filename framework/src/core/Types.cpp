@@ -353,6 +353,10 @@ void TypeRegistry::RegisterBuiltins() {
                 AffectsMeasure | AffectsRender, BindingMode::TwoWay);
         // The + button invokes this; the ViewModel decides what a new tab is.
         t->Prop("AddCommand", VType::Ref, Value::Null(), AffectsRender, BindingMode::OneWay);
+        // False removes the + affordance entirely and gives its strip space back
+        // to the tabs. Fixed tab sets (a side pane's pages) are not addable.
+        t->Prop("ShowAddButton", VType::Bool, Value::Bool(true),
+                AffectsMeasure | AffectsRender);
         // Set to the index the user asked to close; -1 when there is no pending
         // request. This MUST be TwoWay. Declared OneWay it looked like a
         // publish-only property, but a OneWay binding ignores slot changes made

@@ -4167,8 +4167,10 @@ float TabView::TabWidthFor(size_t index) {
 void TabView::EnsureTabWidths() {
     const size_t count = ItemCount();
     const Thickness margin = Get<Thickness>(SlotOf("Margin"));
-    // The strip has to leave room for the + button and for the gaps it draws.
-    const float available = std::max(0.0f, bounds_.w - margin.H()) - kAddWidth - kStripGap;
+    // The strip has to leave room for the + button only when it is shown; a
+    // fixed side-pane tab strip can give that space back to its tabs.
+    const float addReserve = AddButtonVisible() ? kAddWidth + kStripGap : 0.0f;
+    const float available = std::max(0.0f, bounds_.w - margin.H()) - addReserve;
     if (tabWidths_.size() == count && widthsFor_ == available) return;
 
     tabWidths_.assign(count, 0.0f);
@@ -4211,6 +4213,11 @@ Rect TabView::AddButtonBounds() {
     float x = strip.x - stripScroll_;
     for (float w : tabWidths_) x += w + kStripGap;
     return Rect{x, strip.y, kAddWidth, kTabHeight};
+}
+
+bool TabView::AddButtonVisible() const {
+    const int slot = SlotOf("ShowAddButton");
+    return slot < 0 || Get<bool>(slot);
 }
 
 Size TabView::Measure(const Size& available) {
@@ -4492,7 +4499,7 @@ void TabView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
 
     // The + button, so "add a tab" is discoverable rather than only a menu item.
     const Rect add = AddButtonBounds();
-    if (add.x + add.w <= bounds_.x + bounds_.w) {
+    if (AddButtonVisible() && add.x + add.w <= bounds_.x + bounds_.w) {
         if (skin == 2) {
             if (hoverAdd_) ctx.FillRoundRect(add, 5.0f, controlHover);
             const float cx = add.x + add.w * 0.5f;
@@ -4521,7 +4528,7 @@ Widget* TabView::HitTest(const Point& p) {
     // The strip is checked before the content, because a tab strip overlapping
     // its own content is normal.
     if (p.y >= bounds_.y && p.y < bounds_.y + kTabHeight) {
-        if (AddButtonBounds().Contains(p)) return this;
+        if (AddButtonVisible() && AddButtonBounds().Contains(p)) return this;
         for (size_t i = 0; i < tabWidths_.size(); ++i) {
             const Rect tab = TabBounds(i);
             if (tab.Contains(p)) return this;
@@ -4562,7 +4569,7 @@ void TabView::OnPointerUp(const Point& local) {
     // Tabs select on press (below); the strip's ×, the + and the inactive tab
     // body are handled on release so a press-and-drag-away cancels.
     if (local.y >= bounds_.y && local.y < bounds_.y + kTabHeight) {
-        if (AddButtonBounds().Contains(local)) {
+        if (AddButtonVisible() && AddButtonBounds().Contains(local)) {
             PushAddCommand();
             return;
         }
@@ -4584,7 +4591,7 @@ void TabView::OnPointerMove(const Point& local) {
     int hover = -1;
     bool hoverAdd = false;
     if (local.y >= bounds_.y && local.y < bounds_.y + kTabHeight) {
-        if (AddButtonBounds().Contains(local)) {
+        if (AddButtonVisible() && AddButtonBounds().Contains(local)) {
             hoverAdd = true;
         } else {
             for (size_t i = 0; i < tabWidths_.size(); ++i) {
@@ -4681,7 +4688,7 @@ void TabView::OnPointerDown(const Point& local) {
 }
 
 void TabView::PushAddCommand() {
-    if (slotAddCommand_ < 0) return;
+    if (!AddButtonVisible() || slotAddCommand_ < 0) return;
     auto cmd = Get<RefPtr>(slotAddCommand_);
     if (!cmd) return;
     if (auto* relay = dynamic_cast<ICommand*>(cmd.get())) {

@@ -6206,6 +6206,51 @@ TEST("tabview: the + button invokes AddCommand") {
     CHECK(added == 1);
 }
 
+TEST("tabview: ShowAddButton=False removes the plus affordance") {
+    DiagnosticBag bag;
+    auto doc = CompileWaml(
+        "<Page><TabView ItemsSource=\"{Binding Items}\" AddCommand=\"{Binding AddCmd}\" "
+        "ShowAddButton=\"False\"/></Page>",
+        ParseOptions{"tabs-no-add.waml"}, bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+
+    int added = 0;
+    class TabsVmNoAdd final : public ObservableObject {
+    public:
+        explicit TabsVmNoAdd(int* counter) {
+            list = std::make_shared<wui::ObservableList<ListItem>>();
+            auto e = std::make_shared<ListItem>(0);
+            e->Title.Set(L"One");
+            list->Add(e);
+            Items.Set(std::static_pointer_cast<RefObject>(list));
+            auto cmd = std::make_shared<RelayCommand>([counter] { ++(*counter); });
+            AddCmd.Set(std::static_pointer_cast<RefObject>(cmd));
+            Make("Items", Items);
+            Make("AddCmd", AddCmd);
+        }
+        std::shared_ptr<wui::ObservableList<ListItem>> list;
+        ObservableProperty<RefPtr> Items{"Items"};
+        ObservableProperty<RefPtr> AddCmd{"AddCmd"};
+    };
+    auto vm = std::make_shared<TabsVmNoAdd>(&added);
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->SetDataContext(std::static_pointer_cast<RefObject>(vm));
+    auto* tabs = dynamic_cast<TabView*>(root->Children()[0].get());
+    CHECK(tabs != nullptr);
+    if (!tabs) return;
+    root->ForceLayout(Size{600, 400});
+
+    const Rect add = tabs->AddButtonBounds();
+    tabs->OnPointerDown(Point{add.x + 2, add.y + 2});
+    tabs->OnPointerUp(Point{add.x + 2, add.y + 2});
+    CHECK(added == 0);
+
+    RecordingPaintContext paint;
+    tabs->OnPaint(paint, MakePalette(ThemeKind::Light));
+    CHECK(paint.Text().find("text \"+\"") == std::string::npos);
+}
+
 TEST("tabview: adding and removing items keeps the selection valid") {
     TabFixture f(3);
     CHECK(f.tabs != nullptr);
