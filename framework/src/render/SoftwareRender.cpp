@@ -103,6 +103,13 @@ void RecordingPaintContext::DrawText(const std::wstring& text, const Rect& r, co
     ++ops_;
 }
 
+void RecordingPaintContext::DrawTextSingleLine(const std::wstring& text, const Rect& r,
+                                               const Color& c, float fontSize, int weight,
+                                               TextAlign align, const std::wstring& family) {
+    ++singleLineTexts_;
+    DrawText(text, r, c, fontSize, weight, align, family);
+}
+
 void RecordingPaintContext::PushClip(const Rect& r) {
     text_ += "pushclip " + RectText(MapRect(transforms_, r)) + "\n";
     ++ops_;

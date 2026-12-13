@@ -283,6 +283,14 @@ public:
                             const Rect* clip = nullptr) = 0;
     virtual void DrawText(const std::wstring& text, const Rect& r, const Color& c, float fontSize,
                           int weight, TextAlign align, const std::wstring& family = L"") = 0;
+    // Single-line variant for chrome that must never wrap (tab titles, badges).
+    // Backends that wrap text by default override this; the default keeps every
+    // other PaintCtx implementation source-compatible.
+    virtual void DrawTextSingleLine(const std::wstring& text, const Rect& r, const Color& c,
+                                    float fontSize, int weight, TextAlign align,
+                                    const std::wstring& family = L"") {
+        DrawText(text, r, c, fontSize, weight, align, family);
+    }
     virtual void PushClip(const Rect& r) = 0;
     virtual void PopClip() = 0;
 };

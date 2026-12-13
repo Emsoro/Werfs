@@ -6421,6 +6421,17 @@ TEST("tabview: titles come from the model, not a placeholder") {
     CHECK(tabs->TitleForTesting(0) != L"Tab");
 }
 
+TEST("tabview: titles are drawn single-line so they cannot wrap") {
+    // DWrite wraps by default. A tab title that overflows its measured rect by
+    // even one pixel then lands on a second line inside a 34px strip, which
+    // looks like a rendering bug. Titles use the no-wrap paint path instead.
+    TabFixture f(2);
+    if (!f.tabs) return;
+    RecordingPaintContext rec;
+    f.tabs->OnPaint(rec, MakePalette(ThemeKind::Light));
+    CHECK_EQ(rec.SingleLineTexts(), size_t(2));
+}
+
 TEST("tabview: one content child serves every tab, not only the first") {
     // Regression: a strip whose items share ONE content subtree (a single editor
     // rebound to the selected document -- samples/editor) arranged that child only

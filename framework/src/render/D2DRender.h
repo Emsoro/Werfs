@@ -84,6 +84,9 @@ public:
     void DrawBitmap(const Bitmap* bitmap, const Rect& dest, const Rect* clip) override;
     void DrawText(const std::wstring& text, const Rect& r, const Color& c, float fontSize,
                   int weight, TextAlign align, const std::wstring& family) override;
+    void DrawTextSingleLine(const std::wstring& text, const Rect& r, const Color& c,
+                            float fontSize, int weight, TextAlign align,
+                            const std::wstring& family) override;
     void PushClip(const Rect& r) override;
     void PopClip() override;
     void PushOpacity(float multiplier) override;

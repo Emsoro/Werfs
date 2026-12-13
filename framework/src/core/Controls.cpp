@@ -4468,8 +4468,9 @@ void TabView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
             const std::wstring shown = TrimToWidth(title, text, 13.0f, weight, room, L"");
             const Size m = text->Measure(shown, 13.0f, weight);
             if (CenterTitles()) textX = tab.x + (tab.w - m.w) * 0.5f;
-            ctx.DrawText(shown, Rect{textX, tab.y, m.w, tab.h},
-                         active ? textPrimary : textSecondary, 13.0f, weight, TextAlign::Left);
+            ctx.DrawTextSingleLine(shown, Rect{textX, tab.y, m.w, tab.h},
+                                   active ? textPrimary : textSecondary, 13.0f, weight,
+                                   TextAlign::Left);
             textX += m.w + 6.0f;
         }
 

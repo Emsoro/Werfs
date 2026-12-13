@@ -138,10 +138,14 @@ struct HwndPaintContext::Impl {
         return brushes.emplace(key, brush).first->second.Get();
     }
 
-    IDWriteTextFormat* Format(float fontSize, int weight, const std::wstring& family) {
+    IDWriteTextFormat* Format(float fontSize, int weight, const std::wstring& family,
+                              bool noWrap = false) {
         // Family is part of the key: two families at one size are different formats.
+        // Wrapping is part of it too: a tab title and a paragraph need different
+        // DWrite formats at the same size, or one of them wraps against the other.
         const std::wstring key = std::to_wstring(static_cast<int>(fontSize * 4)) + L"/" +
-                                 std::to_wstring(weight) + L"/" + family;
+                                 std::to_wstring(weight) + L"/" + family +
+                                 (noWrap ? L"/nowrap" : L"");
         auto it = formats.find(key);
         if (it != formats.end()) return it->second.Get();
         if (!dwrite) return nullptr;
@@ -154,6 +158,7 @@ struct HwndPaintContext::Impl {
             return nullptr;
         }
         format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        if (noWrap) format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         return formats.emplace(key, format).first->second.Get();
     }
 };
@@ -283,6 +288,20 @@ void HwndPaintContext::DrawText(const std::wstring& text, const Rect& r, const C
     ID2D1RenderTarget* target = impl_->target.Get();
     target->DrawTextW(text.c_str(), static_cast<UINT32>(text.size()), f, Impl::R(r), b,
                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+
+void HwndPaintContext::DrawTextSingleLine(const std::wstring& text, const Rect& r, const Color& c,
+                                          float fontSize, int weight, TextAlign align,
+                                          const std::wstring& family) {
+    if (!impl_->target || text.empty()) return;
+    auto* b = impl_->Brush(impl_->Tint(ResolveColor(c, impl_->palette)));
+    auto* f = impl_->Format(fontSize, weight, family, true);
+    if (!b || !f) return;
+    f->SetTextAlignment(align == TextAlign::Center   ? DWRITE_TEXT_ALIGNMENT_CENTER
+                        : align == TextAlign::Right ? DWRITE_TEXT_ALIGNMENT_TRAILING
+                                                    : DWRITE_TEXT_ALIGNMENT_LEADING);
+    impl_->target->DrawTextW(text.c_str(), static_cast<UINT32>(text.size()), f, Impl::R(r), b,
+                             D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
 void HwndPaintContext::PushClip(const Rect& r) {

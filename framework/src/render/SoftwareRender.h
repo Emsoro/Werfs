@@ -23,6 +23,8 @@ public:
     void DrawBitmap(const Bitmap* bitmap, const Rect& dest, const Rect* clip) override;
     void DrawText(const std::wstring& text, const Rect& r, const Color& c, float fontSize, int weight,
                   TextAlign align, const std::wstring& family) override;
+    void DrawTextSingleLine(const std::wstring& text, const Rect& r, const Color& c, float fontSize,
+                            int weight, TextAlign align, const std::wstring& family) override;
     void PushClip(const Rect& r) override;
     void PopClip() override;
     void PushOpacity(float multiplier) override;
@@ -32,14 +34,17 @@ public:
 
     const std::string& Text() const { return text_; }
     size_t OpCount() const { return ops_; }
+    size_t SingleLineTexts() const { return singleLineTexts_; }
     void Clear() {
         text_.clear();
         ops_ = 0;
+        singleLineTexts_ = 0;
     }
 
 private:
     std::string text_;
     size_t ops_ = 0;
+    size_t singleLineTexts_ = 0;
     std::vector<float> opacities_;
     std::vector<PaintTransform> transforms_;
 };
