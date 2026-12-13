@@ -7126,6 +7126,33 @@ TEST("outline: a scrollbar drags to the bottom row and it can be selected") {
     CHECK_EQ(view.SelectedIndex(), last);
 }
 
+TEST("outline: scrollbar drags when the pane is not at the window origin") {
+    OutlineView view;
+    std::vector<OutlineEntry> entries;
+    for (int i = 0; i < 20; ++i) entries.push_back({L"Heading", 0, static_cast<size_t>(100 + i)});
+    view.SetEntries(std::move(entries));
+    view.ForceLayout(Size{220, 120});
+    // The real left panel sits well below/right of the root. ForceLayout alone
+    // leaves bounds at (0,0), which hid the coordinate-space mismatch.
+    view.Arrange(Rect{140.0f, 80.0f, 220.0f, 120.0f});
+
+    const Rect track = view.ScrollbarTrack();
+    const float thumbH = view.ScrollbarThumbHeight();
+    const float thumbTop = view.ScrollbarThumbTop();
+    CHECK(view.Bounds().x > 0.0f);
+    CHECK(view.Bounds().y > 0.0f);
+    CHECK(track.h > thumbH);
+    CHECK_NEAR(thumbTop, track.y, 0.5);
+
+    const Point grip{track.x + track.w * 0.5f, thumbTop + thumbH * 0.5f};
+    view.OnPointerDown(grip);
+    view.OnPointerMove(Point{grip.x, track.y + track.h - 1.0f});
+    view.OnPointerUp(Point{grip.x, track.y + track.h - 1.0f});
+
+    CHECK(view.ScrollOffset() > 0.0f);
+    CHECK_NEAR(view.ScrollbarThumbTop() + thumbH, track.y + track.h, 2.0);
+}
+
 TEST("outline: wheel stops claiming the event at either scroll end") {
     OutlineView view;
     std::vector<OutlineEntry> entries;

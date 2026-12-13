@@ -220,18 +220,21 @@ void PaintScrollbar(PaintCtx& ctx, const ThemePalette& palette, const Widget& w,
                       track.w * 0.5f, Color{thumbColor.r, thumbColor.g, thumbColor.b, 0.55f});
 }
 
-// Pointer events are dispatched in this widget's local coordinates. The bar is
-// viewport-anchored, so subtract the bounds origin before testing the inset strip.
-void ScrollbarPointerState(const Widget& w, const Point& local, float& y, float& x) {
-    x = local.x - w.Bounds().x;
-    y = local.y - w.Bounds().y;
+// Pointer events arrive in the same unscrolled layout space as ScrollbarTrack()
+// and RowBounds(): widget-local in the sense of "after ancestor scroll shifts",
+// not relative to this widget's own origin. Do not subtract Bounds() here -- the
+// track rect already includes the origin, so doing so made every pane away from
+// (0,0) miss the bar entirely.
+void ScrollbarPointerState(const Point& local, float& y, float& x) {
+    x = local.x;
+    y = local.y;
 }
 
 bool ScrollbarHit(const Widget& w, const Point& local) {
     if (!ShowScrollBarProp(w)) return false;
     float x = 0;
     float y = 0;
-    ScrollbarPointerState(w, local, y, x);
+    ScrollbarPointerState(local, y, x);
     return ScrollbarTrack(w).Contains(Point{x, y});
 }
 
@@ -296,7 +299,7 @@ void FileTreeView::BeginScrollbarDrag(const Point& local) {
     if (!ShowScrollBar() || MaxScroll() <= 0) return;
     float x = 0;
     float y = 0;
-    ScrollbarPointerState(*this, local, y, x);
+    ScrollbarPointerState(local, y, x);
     const Rect track = ScrollbarTrack();
     if (!track.Contains(Point{x, y})) return;
     const float thumbH = ScrollbarThumbHeight();
@@ -317,7 +320,7 @@ void FileTreeView::UpdateScrollbarDrag(const Point& local) {
     if (!scrollbarDragging_) return;
     float x = 0;
     float y = 0;
-    ScrollbarPointerState(*this, local, y, x);
+    ScrollbarPointerState(local, y, x);
     const Rect track = ScrollbarTrack();
     const float travel = std::max(1.0f, track.h - ScrollbarThumbHeight());
     const float t = std::clamp((y - track.y - scrollbarGrab_) / travel, 0.0f, 1.0f);
@@ -567,7 +570,7 @@ void OutlineView::BeginScrollbarDrag(const Point& local) {
     if (!ShowScrollBar() || MaxScroll() <= 0) return;
     float x = 0;
     float y = 0;
-    ScrollbarPointerState(*this, local, y, x);
+    ScrollbarPointerState(local, y, x);
     const Rect track = ScrollbarTrack();
     if (!track.Contains(Point{x, y})) return;
     const float thumbH = ScrollbarThumbHeight();
@@ -588,7 +591,7 @@ void OutlineView::UpdateScrollbarDrag(const Point& local) {
     if (!scrollbarDragging_) return;
     float x = 0;
     float y = 0;
-    ScrollbarPointerState(*this, local, y, x);
+    ScrollbarPointerState(local, y, x);
     const Rect track = ScrollbarTrack();
     const float travel = std::max(1.0f, track.h - ScrollbarThumbHeight());
     const float t = std::clamp((y - track.y - scrollbarGrab_) / travel, 0.0f, 1.0f);
