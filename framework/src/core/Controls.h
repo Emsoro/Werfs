@@ -1437,6 +1437,10 @@ public:
     bool IsClosable() const { return closable_; }
     void SetClosable(bool closable) { closable_ = closable; }
 
+    // Small status count painted on the tab's top edge, e.g. unread annotations.
+    std::wstring Badge() const { return badge_; }
+    void SetBadge(std::wstring badge) { badge_ = std::move(badge); }
+
     // Drives the unsaved marker on the tab strip.
     bool IsDirty() const { return dirty_; }
     void SetDirty(bool dirty) { dirty_ = dirty; }
@@ -1446,6 +1450,7 @@ public:
 
 private:
     std::wstring title_ = L"Tab";
+    std::wstring badge_;
     bool closable_ = true;
     bool dirty_ = false;
     RefPtr content_;
@@ -1535,6 +1540,7 @@ private:
     // False hides the + affordance and stops reserving strip space for it, for
     // fixed tab sets that cannot add another page (e.g. a side pane's tabs).
     bool AddButtonVisible() const;
+    bool CenterTitles() const;
 
     // Which tab (or the + button) the pointer is over. The skins that show a hover
     // surface need it; tracking it here rather than in the paint path keeps one

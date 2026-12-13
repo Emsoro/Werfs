@@ -4220,6 +4220,11 @@ bool TabView::AddButtonVisible() const {
     return slot < 0 || Get<bool>(slot);
 }
 
+bool TabView::CenterTitles() const {
+    const int slot = SlotOf("CenterTitles");
+    return slot >= 0 && Get<bool>(slot);
+}
+
 Size TabView::Measure(const Size& available) {
     const Thickness margin = Get<Thickness>(SlotOf("Margin"));
     // The content is measured with the width the parent OFFERS, because that is the
@@ -4323,6 +4328,7 @@ void TabView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     const Color accent = token(Token::Accent);
     const Color textPrimary = token(Token::TextPrimary);
     const Color textSecondary = token(Token::TextSecondary);
+    const Color textOnAccent = token(Token::TextOnAccent);
 
     const Color bg = ResolveColor(Get<Color>(SlotOf("Background")), palette);
     if (bg.a > 0) ctx.FillRoundRect(bounds_, 6.0f, bg);
@@ -4447,17 +4453,21 @@ void TabView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
         const int weight = (skin == 2 && active) ? WeightSemiBold : WeightNormal;
         bool dirty = false;
         bool closable = true;
+        std::wstring badge;
         if (auto entry = std::dynamic_pointer_cast<TabEntryModel>(ItemAt(i))) {
             dirty = entry->IsDirty();
             closable = entry->IsClosable();
+            badge = entry->Badge();
         }
         float textX = tab.x + kTabPadding;
         if (text) {
-            // The tab's width is fixed by the layout, so a long document name has to
-            // lose characters rather than run over the close button or the next tab.
-            const float room = std::max(0.0f, tab.w - kTabPadding - kCloseSize - kStripGap);
+            // A fixed side-pane tab knows it has no close button, so its title can
+            // use both sides and be centred; document tabs keep room for the ×.
+            const float rightPad = closable ? kCloseSize + kStripGap : kTabPadding;
+            const float room = std::max(0.0f, tab.w - kTabPadding - rightPad);
             const std::wstring shown = TrimToWidth(title, text, 13.0f, weight, room, L"");
             const Size m = text->Measure(shown, 13.0f, weight);
+            if (CenterTitles()) textX = tab.x + (tab.w - m.w) * 0.5f;
             ctx.DrawText(shown, Rect{textX, tab.y, m.w, tab.h},
                          active ? textPrimary : textSecondary, 13.0f, weight, TextAlign::Left);
             textX += m.w + 6.0f;
@@ -4485,6 +4495,17 @@ void TabView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
                 ctx.DrawText(L"\u00d7", close, textSecondary, 15.0f, WeightNormal,
                              TextAlign::Center);
             }
+        }
+
+        // Status count on the top edge, drawn last so it sits above the tab surface.
+        // Empty means no badge: a zero-count pane reads cleaner without a chip.
+        if (!badge.empty() && text) {
+            const Size bm = text->Measure(badge, 9.0f, WeightBold);
+            const float bw = std::max(16.0f, bm.w + 8.0f);
+            const float bh = 12.0f;
+            const Rect bubble{tab.x + tab.w - bw - 2.0f, tab.y + 1.0f, bw, bh};
+            ctx.FillRoundRect(bubble, bh * 0.5f, accent);
+            ctx.DrawText(badge, bubble, textOnAccent, 9.0f, WeightBold, TextAlign::Center);
         }
     };
 

@@ -357,6 +357,9 @@ void TypeRegistry::RegisterBuiltins() {
         // to the tabs. Fixed tab sets (a side pane's pages) are not addable.
         t->Prop("ShowAddButton", VType::Bool, Value::Bool(true),
                 AffectsMeasure | AffectsRender);
+        // Fixed side-pane tabs are short labels rather than document names, so
+        // their titles read better centred in the pill.
+        t->Prop("CenterTitles", VType::Bool, Value::Bool(false), AffectsRender);
         // Set to the index the user asked to close; -1 when there is no pending
         // request. This MUST be TwoWay. Declared OneWay it looked like a
         // publish-only property, but a OneWay binding ignores slot changes made

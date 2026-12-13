@@ -6251,6 +6251,52 @@ TEST("tabview: ShowAddButton=False removes the plus affordance") {
     CHECK(paint.Text().find("text \"+\"") == std::string::npos);
 }
 
+TEST("tabview: CenterTitles centres a side tab and Badge paints its count") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = CompileWaml(
+        "<Page><StackPanel>"
+        "<TabView x:Name=\"Left\" ShowAddButton=\"False\"/>"
+        "<TabView x:Name=\"Center\" ShowAddButton=\"False\" CenterTitles=\"True\"/>"
+        "</StackPanel></Page>",
+        ParseOptions{"tabs-centered.waml"}, bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    auto* left = dynamic_cast<TabView*>(root->FindByName("Left"));
+    auto* center = dynamic_cast<TabView*>(root->FindByName("Center"));
+    CHECK(left != nullptr);
+    CHECK(center != nullptr);
+    if (!left || !center) return;
+
+    auto items = std::make_shared<ObservableList<TabEntryModel>>();
+    auto entry = std::make_shared<TabEntryModel>();
+    entry->SetTitle(L"Mid");
+    entry->SetBadge(L"7");
+    entry->SetClosable(false);
+    items->Add(entry);
+    for (auto* tabs : {left, center}) {
+        tabs->SetSlotValue(tabs->SlotOf("ItemsSource"), Value::Ref(items));
+        tabs->SetSelectedIndex(0);
+    }
+    root->ForceLayout(Size{300, 100});
+
+    RecordingPaintContext leftPaint;
+    RecordingPaintContext centerPaint;
+    left->OnPaint(leftPaint, MakePalette(ThemeKind::Light));
+    center->OnPaint(centerPaint, MakePalette(ThemeKind::Light));
+    auto titleX = [](const std::string& text) {
+        const std::string needle = "text \"Mid\" ";
+        const size_t p = text.find(needle);
+        return p == std::string::npos ? -1.0f : std::stof(text.substr(p + needle.size()));
+    };
+    const Rect tab = center->TabBounds(0);
+    const Size measured = g_fakeText.Measure(L"Mid", 13.0f, WeightNormal, L"");
+    CHECK(titleX(leftPaint.Text()) >= 0.0f);
+    CHECK_NEAR(titleX(centerPaint.Text()), tab.x + (tab.w - measured.w) * 0.5f, 0.5f);
+    CHECK(centerPaint.Text().find("text \"7\"") != std::string::npos);
+}
+
 TEST("tabview: adding and removing items keeps the selection valid") {
     TabFixture f(3);
     CHECK(f.tabs != nullptr);
