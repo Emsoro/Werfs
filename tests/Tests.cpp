@@ -7115,6 +7115,55 @@ TEST("outline: a scrollbar drags to the bottom row and it can be selected") {
     CHECK_EQ(view.SelectedIndex(), last);
 }
 
+TEST("outline: wheel stops claiming the event at either scroll end") {
+    OutlineView view;
+    std::vector<OutlineEntry> entries;
+    for (int i = 0; i < 20; ++i) entries.push_back({L"Heading", 0, static_cast<size_t>(i)});
+    view.SetEntries(std::move(entries));
+    view.ForceLayout(Size{220, 120});
+
+    CHECK(view.OnPointerWheel(-3.0f));
+    CHECK(view.ScrollOffset() > 0.0f);
+    // Sending hundreds of lines must land exactly on the end and then stop
+    // swallowing the wheel, so a parent scroller still gets a chance.
+    CHECK(view.OnPointerWheel(-100.0f));
+    CHECK(view.ScrollOffset() > 300.0f);
+    CHECK(!view.OnPointerWheel(-3.0f));
+    CHECK(view.OnPointerWheel(3.0f));
+    CHECK(view.ScrollOffset() < 480.0f);
+}
+
+TEST("wheel: WheelTarget forwards panel chrome input to the visible list") {
+    DiagnosticBag bag;
+    auto doc = CompileWaml(
+        "<Page><Grid WheelTarget=\"Hidden|Outline\" RowDefinitions=\"Auto,*\">"
+        "<Button Content=\"Toggle\"/>"
+        "<ScrollViewer x:Name=\"Hidden\" Visibility=\"Collapsed\">"
+        "<Border Height=\"400\"/></ScrollViewer>"
+        "<OutlineView x:Name=\"Outline\" Grid.Row=\"1\" ItemHeight=\"24\"/>"
+        "</Grid></Page>",
+        ParseOptions{"wheeltarget.waml"}, bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{240, 160});
+    auto* outline = dynamic_cast<OutlineView*>(root->FindByName("Outline"));
+    CHECK(outline != nullptr);
+    if (!outline) return;
+    std::vector<OutlineEntry> entries;
+    for (int i = 0; i < 20; ++i) entries.push_back({L"Heading", 0, static_cast<size_t>(i)});
+    outline->SetEntries(std::move(entries));
+    outline->ForceLayout(Size{240, 120});
+
+    Button* button = dynamic_cast<Button*>(root->Children()[0]->Children()[0].get());
+    CHECK(button != nullptr);
+    if (!button) return;
+    // A wheel over the button used to bubble past the list: the button does not
+    // scroll, so the panel looked dead. The collapsed first target must be skipped.
+    CHECK(button->OnPointerWheel(-3.0f));
+    CHECK(outline->ScrollOffset() > 0.0f);
+}
+
 TEST("navigation panes: ShowScrollBar=false hides the track and thumb") {
     auto paintOps = [](Widget& pane) {
         RecordingPaintContext rec;

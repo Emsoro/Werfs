@@ -110,6 +110,11 @@ static void AddLayoutProps(TypeInfo& t) {
     // a visual change -- the bindings that read it invalidate what they touch.
     t.Prop("DataContext", VType::Ref, Value::Null(), 0, BindingMode::OneWay);
 
+    // Wheel forwarding for panel chrome. '|' separated x:Names; the first visible
+    // target that handles the wheel wins. A container with no wheel source pays
+    // nothing beyond one slot lookup when a wheel event bubbles through it.
+    t.Prop("WheelTarget", VType::Text, Value::Text(L""), 0, BindingMode::OneWay);
+
     // Render-only animation properties. They are deliberately NOT AffectsMeasure:
     // scaling or translating a control must not reflow its siblings. The painter
     // applies them through PaintCtx's transform/opacity stack around the widget's

@@ -373,6 +373,10 @@ protected:
     bool hovered_ = false;
     bool pressed_ = false;
     bool focused_ = false;
+    // Set while a WheelTarget container forwards a wheel event into one of its
+    // descendants. Without the guard, that descendant's normal bubble would come
+    // straight back to the container and forward the same event again.
+    bool forwardingWheel_ = false;
     std::string name_;
 };
 

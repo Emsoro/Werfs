@@ -497,7 +497,14 @@ Widget* Widget::HitTest(const Point& p) {
         Widget* hit = (*it)->HitTest(local);
         if (hit) return hit;
     }
-    if (!children_.empty()) return nullptr;
+    if (!children_.empty()) {
+        // A container that forwards wheel input owns the gaps between its
+        // children too, otherwise a wheel over panel chrome hits nothing and
+        // scrolls no list at all.
+        const int slot = SlotOf("WheelTarget");
+        if (slot >= 0 && !Get<std::wstring>(slot).empty() && bounds_.Contains(local)) return this;
+        return nullptr;
+    }
     return bounds_.Contains(local) ? this : nullptr;
 }
 
@@ -545,7 +552,41 @@ bool Widget::OnContextMenuRequest(const Point&) { return false; }
 
 // Default: bubble the wheel to the parent, so a nested control inside a
 // ScrollViewer still scrolls the page.
+//
+// WheelTarget is an opt-in escape hatch for panel chrome: buttons and labels in a
+// sidebar sit ABOVE a list, so a wheel over them would otherwise bubble past the
+// list and leave the directory apparently dead. The value is a '|' separated list
+// of x:Names; the first visible target that handles the wheel wins. Names are
+// checked in order so a tabbed panel can point at both of its mutually exclusive
+// lists without worrying about which one is currently collapsed.
 bool Widget::OnPointerWheel(float deltaLines) {
+    if (!forwardingWheel_) {
+        const int slot = SlotOf("WheelTarget");
+        if (slot >= 0) {
+            const std::wstring names = Get<std::wstring>(slot);
+            forwardingWheel_ = true;
+            bool handled = false;
+            size_t begin = 0;
+            while (begin <= names.size() && !handled) {
+                const size_t end = names.find(L'|', begin);
+                const std::wstring part = names.substr(begin, end == std::wstring::npos
+                                                                 ? std::wstring::npos
+                                                                 : end - begin);
+                if (!part.empty()) {
+                    std::string narrow;
+                    narrow.reserve(part.size());
+                    for (wchar_t c : part) narrow.push_back(static_cast<char>(c));
+                    Widget* target = Root()->FindByName(narrow);
+                    if (target && target != this && target->IsVisible())
+                        handled = target->OnPointerWheel(deltaLines);
+                }
+                if (end == std::wstring::npos) break;
+                begin = end + 1;
+            }
+            forwardingWheel_ = false;
+            if (handled) return true;
+        }
+    }
     if (parent_) return parent_->OnPointerWheel(deltaLines);
     return false;
 }

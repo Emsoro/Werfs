@@ -482,7 +482,10 @@ void FileTreeView::OnPointerLeave() {
 }
 
 bool FileTreeView::OnPointerWheel(float deltaLines) {
-    ScrollTo(scroll_ - deltaLines * Pitch());
+    const float next = std::clamp(scroll_ - deltaLines * Pitch(), 0.0f, MaxScroll());
+    if (std::abs(next - scroll_) < 0.01f) return false; // let an ancestor scroll instead
+    scroll_ = next;
+    Invalidate(AffectsRender);
     return true;
 }
 
@@ -722,7 +725,10 @@ void OutlineView::OnPointerLeave() {
 }
 
 bool OutlineView::OnPointerWheel(float deltaLines) {
-    ScrollTo(scroll_ - deltaLines * Pitch());
+    const float next = std::clamp(scroll_ - deltaLines * Pitch(), 0.0f, MaxScroll());
+    if (std::abs(next - scroll_) < 0.01f) return false; // let an ancestor scroll instead
+    scroll_ = next;
+    Invalidate(AffectsRender);
     return true;
 }
 
