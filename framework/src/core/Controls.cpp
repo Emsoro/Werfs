@@ -4071,10 +4071,12 @@ constexpr float kCloseSize = 14.0f;
 constexpr float kDirtyDot = 6.0f;
 constexpr float kStripGap = 2.0f;
 constexpr float kAddWidth = 32.0f;
-// Shrink-to-fit floor: below this a tab is unreadable, so the strip stops shrinking
-// and the titles ellipsize instead.
+// Shrink-to-fit floor: below this a tab is unreadable, so a normal proportional
+// shrink stops here and the title ellipsizes instead. A second pass may still
+// relax this when even the floored widths would overflow the strip.
 constexpr float kMinTabWidth = 64.0f;
-constexpr float kMinTabScale = 0.6f;
+// Enough room for the × plus a sliver of title. Only reached on extreme strips.
+constexpr float kHardMinTabWidth = kTabPadding + kCloseSize + 2.0f;
 } // namespace
 
 TabView::TabView() {
@@ -4184,14 +4186,40 @@ void TabView::EnsureTabWidths() {
         natural += tabWidths_[i];
     }
     // Shrink to fit. Without this a strip of long document names ran past the window
-    // and hid the tabs on the right -- with no scrollbar to say so. Proportional, down
-    // to a floor; past the floor the titles ellipsize instead of the tabs going blank.
+    // and hid the tabs on the right -- with no scrollbar to say so. Scale by the real
+    // ratio: an earlier 0.6 floor stopped six long filenames from shrinking enough,
+    // pushing the last tab (and its ×) outside the strip. Titles ellipsize instead.
     if (available > 0.0f && count > 0 && natural > 0.0f) {
         const float gaps = kStripGap * static_cast<float>(count - 1);
         const float budget = std::max(0.0f, available - gaps);
         if (natural > budget) {
-            const float scale = std::max(kMinTabScale, budget / natural);
-            for (auto& w : tabWidths_) w = std::max(kMinTabWidth, w * scale);
+            const float scale = budget / natural;
+            float sum = 0.0f;
+            for (auto& w : tabWidths_) {
+                w = std::max(kMinTabWidth, w * scale);
+                sum += w;
+            }
+            // The readability floor can itself exceed the budget when titles are very
+            // uneven. Relax widths above a hard minimum until the row really fits.
+            float excess = sum - budget;
+            while (excess > 0.01f) {
+                float reducible = 0.0f;
+                for (float w : tabWidths_)
+                    reducible += std::max(0.0f, w - kHardMinTabWidth);
+                if (reducible <= 0.01f) break;
+                const float take = std::min(excess, reducible);
+                for (float& w : tabWidths_) {
+                    const float room = std::max(0.0f, w - kHardMinTabWidth);
+                    if (room > 0.0f) w -= take * room / reducible;
+                }
+                sum = 0.0f;
+                for (float w : tabWidths_) sum += w;
+                excess = sum - budget;
+            }
+            if (sum > budget) { // Extremely narrow strip: equal shares are the only fit.
+                const float each = budget / static_cast<float>(count);
+                for (auto& w : tabWidths_) w = each;
+            }
         }
     }
     widthsFor_ = available;

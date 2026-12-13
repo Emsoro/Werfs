@@ -6357,6 +6357,28 @@ TEST("tabview: a strip that does not fit shrinks its tabs instead of overflowing
     CHECK(f.tabs->AddButtonBounds().x + f.tabs->AddButtonBounds().w <= strip.x + strip.w + 0.5f);
 }
 
+TEST("tabview: six long titles keep every close button inside the strip") {
+    // Six real document names are long enough that the old 0.6 scale floor left the
+    // last tab outside the strip, taking its × with it. Titles must ellipsize first.
+    TabFixture f(6);
+    CHECK(f.tabs != nullptr);
+    if (!f.tabs) return;
+    for (size_t i = 0; i < 6; ++i) {
+        auto item = std::dynamic_pointer_cast<ListItem>(f.items->At(i));
+        if (!item) continue;
+        item->Title.Set(std::wstring(60, L'长') + L"-" + std::to_wstring(i + 1));
+    }
+    f.root->ForceLayout(Size{600, 400});
+
+    const Rect strip = f.tabs->StripBounds();
+    for (size_t i = 0; i < f.tabs->ItemCount(); ++i) {
+        const Rect close = f.tabs->CloseButtonBounds(i);
+        CHECK(close.x >= strip.x - 0.5f);
+        CHECK(close.Right() <= strip.x + strip.w + 0.5f);
+    }
+    CHECK(f.tabs->AddButtonBounds().Right() <= strip.x + strip.w + 0.5f);
+}
+
 TEST("menu: an item with only a lambda is invokable") {
     // Framework-owned rows (the tab strip's "Close") know an index, not a command, so
     // a menu item has to be able to carry a plain action.
