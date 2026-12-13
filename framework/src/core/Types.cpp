@@ -393,6 +393,10 @@ void TypeRegistry::RegisterBuiltins() {
                 BindingMode::OneWay);
         t->Prop("CloseAllCommand", VType::Ref, Value::Null(), AffectsRender,
                 BindingMode::OneWay);
+        t->Prop("CloseText", VType::Text, Value::Text(L"Close"), AffectsRender);
+        t->Prop("CloseOthersText", VType::Text, Value::Text(L"Close others"), AffectsRender);
+        t->Prop("CloseRightText", VType::Text, Value::Text(L"Close to the right"), AffectsRender);
+        t->Prop("CloseAllText", VType::Text, Value::Text(L"Close all"), AffectsRender);
         add(t);
     }
     {

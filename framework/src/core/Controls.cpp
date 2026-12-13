@@ -4088,6 +4088,10 @@ TabView::TabView() {
     slotCloseOthers_ = SlotOf("CloseOthersCommand");
     slotCloseRight_ = SlotOf("CloseRightCommand");
     slotCloseAll_ = SlotOf("CloseAllCommand");
+    slotCloseText_ = SlotOf("CloseText");
+    slotCloseOthersText_ = SlotOf("CloseOthersText");
+    slotCloseRightText_ = SlotOf("CloseRightText");
+    slotCloseAllText_ = SlotOf("CloseAllText");
 }
 
 TabView::~TabView() { UnsubscribeSource(); }
@@ -4646,11 +4650,16 @@ void TabView::ShowContextMenu(int index, const Point& anchor) {
     const size_t count = ItemCount();
 
     std::vector<PopupMenuItem> items;
+    const auto menuText = [this](int slot, const wchar_t* fallback) {
+        if (slot < 0) return std::wstring(fallback);
+        const std::wstring text = Get<std::wstring>(slot);
+        return text.empty() ? std::wstring(fallback) : text;
+    };
     // "Close" needs no page-side command: it goes through the CloseRequested channel
     // the page already handles for the ×, so a page that only wired that up still gets
     // a useful menu.
     PopupMenuItem close;
-    close.text = L"Close";
+    close.text = menuText(slotCloseText_, L"Close");
     if (auto entry = std::dynamic_pointer_cast<TabEntryModel>(ItemAt(static_cast<size_t>(index))))
         close.enabled = entry->IsClosable();
     close.invoke = [this, index] { RequestClose(static_cast<size_t>(index)); };
@@ -4659,7 +4668,7 @@ void TabView::ShowContextMenu(int index, const Point& anchor) {
     // The bulk actions are the page's decision (unsaved work in any of those tabs is
     // data loss), so they are commands the page binds. An unbound command means the
     // row is not offered at all rather than offered and doing nothing.
-    const auto addCommand = [&](int slot, const wchar_t* text, bool applicable) {
+    const auto addCommand = [&](int slot, const std::wstring& text, bool applicable) {
         if (slot < 0 || !applicable) return;
         RefPtr command = Get<RefPtr>(slot);
         if (!command) return;
@@ -4668,9 +4677,10 @@ void TabView::ShowContextMenu(int index, const Point& anchor) {
         item.command = std::move(command);
         items.push_back(std::move(item));
     };
-    addCommand(slotCloseOthers_, L"Close others", count > 1);
-    addCommand(slotCloseRight_, L"Close to the right", static_cast<size_t>(index) + 1 < count);
-    addCommand(slotCloseAll_, L"Close all", count > 0);
+    addCommand(slotCloseOthers_, menuText(slotCloseOthersText_, L"Close others"), count > 1);
+    addCommand(slotCloseRight_, menuText(slotCloseRightText_, L"Close to the right"),
+               static_cast<size_t>(index) + 1 < count);
+    addCommand(slotCloseAll_, menuText(slotCloseAllText_, L"Close all"), count > 0);
 
     retiredLayer_.reset();
     ownedLayer_ = MakeMenuLayer(std::move(items), anchor, [this] {

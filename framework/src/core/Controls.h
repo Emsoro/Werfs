@@ -1535,6 +1535,10 @@ private:
     int slotCloseOthers_ = -1;
     int slotCloseRight_ = -1;
     int slotCloseAll_ = -1;
+    int slotCloseText_ = -1;
+    int slotCloseOthersText_ = -1;
+    int slotCloseRightText_ = -1;
+    int slotCloseAllText_ = -1;
     void ShowContextMenu(int index, const Point& anchor);
 
     // False hides the + affordance and stops reserving strip space for it, for
