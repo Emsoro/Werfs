@@ -164,10 +164,75 @@ float Prop(const Widget& w, const char* name, float fallback) {
     return slot >= 0 ? w.Get<float>(slot) : fallback;
 }
 
+bool ShowScrollBarProp(const Widget& w) {
+    const int slot = w.SlotOf("ShowScrollBar");
+    return slot < 0 || w.Get<bool>(slot);
+}
+
 Color PropColor(const Widget& w, const char* name, const ThemePalette& palette, Token fallback) {
     const int slot = w.SlotOf(name);
     const Color c = slot >= 0 ? w.Get<Color>(slot) : Color{0, 0, 0, 1, fallback};
     return ResolveColor(c, palette);
+}
+
+Rect PaneBox(const Widget& w) {
+    const Rect b = w.Bounds();
+    const Thickness margin = w.Get<Thickness>(w.SlotOf("Margin"));
+    return Rect{b.x + margin.l, b.y + margin.t, std::max(0.0f, b.w - margin.H()),
+                std::max(0.0f, b.h - margin.V())};
+}
+
+// Both navigation panes are fixed-pitch lists, so the thumb tracks the visible
+// fraction of the same row geometry. The bar is a thin inset strip on the right,
+// matching ScrollViewer/ListBox so the panes look like the rest of the framework.
+Rect ScrollbarTrack(const Widget& w) {
+    constexpr float kBarW = 6.0f;
+    constexpr float kBarInset = 2.0f;
+    const Rect box = PaneBox(w);
+    return Rect{box.x + box.w - kBarW - kBarInset, box.y + kBarInset, kBarW,
+                std::max(0.0f, box.h - kBarInset * 2)};
+}
+
+float ScrollbarThumbHeight(const Widget& w, float contentH) {
+    const Rect track = ScrollbarTrack(w);
+    if (track.h <= 0 || contentH <= 0) return track.h;
+    return std::max(24.0f, track.h * std::min(1.0f, PaneBox(w).h / contentH));
+}
+
+float ScrollbarThumbTop(const Widget& w, float contentH, float scroll, float maxScroll) {
+    const Rect track = ScrollbarTrack(w);
+    const float travel = std::max(0.0f, track.h - ScrollbarThumbHeight(w, contentH));
+    const float t = maxScroll > 0 ? std::clamp(scroll / maxScroll, 0.0f, 1.0f) : 0.0f;
+    return track.y + travel * t;
+}
+
+void PaintScrollbar(PaintCtx& ctx, const ThemePalette& palette, const Widget& w, float contentH,
+                    float scroll, float maxScroll) {
+    if (!ShowScrollBarProp(w) || maxScroll <= 0) return;
+    const Rect track = ScrollbarTrack(w);
+    if (track.h <= 0) return;
+    const Color trackColor = ResolveColor(Color{0, 0, 0, 1, Token::CardBorder}, palette);
+    ctx.FillRoundRect(track, track.w * 0.5f,
+                      Color{trackColor.r, trackColor.g, trackColor.b, 0.35f});
+    const Color thumbColor = ResolveColor(Color{0, 0, 0, 1, Token::TextSecondary}, palette);
+    ctx.FillRoundRect(Rect{track.x, ScrollbarThumbTop(w, contentH, scroll, maxScroll), track.w,
+                           ScrollbarThumbHeight(w, contentH)},
+                      track.w * 0.5f, Color{thumbColor.r, thumbColor.g, thumbColor.b, 0.55f});
+}
+
+// Pointer events are dispatched in this widget's local coordinates. The bar is
+// viewport-anchored, so subtract the bounds origin before testing the inset strip.
+void ScrollbarPointerState(const Widget& w, const Point& local, float& y, float& x) {
+    x = local.x - w.Bounds().x;
+    y = local.y - w.Bounds().y;
+}
+
+bool ScrollbarHit(const Widget& w, const Point& local) {
+    if (!ShowScrollBarProp(w)) return false;
+    float x = 0;
+    float y = 0;
+    ScrollbarPointerState(w, local, y, x);
+    return ScrollbarTrack(w).Contains(Point{x, y});
 }
 
 } // namespace
@@ -203,7 +268,66 @@ size_t FileTreeView::RowCount() const { return model_ ? model_->Rows().size() : 
 
 float FileTreeView::MaxScroll() const {
     const Rect b = Bounds();
-    return std::max(0.0f, static_cast<float>(RowCount()) * Pitch() - b.h);
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    return std::max(0.0f, static_cast<float>(RowCount()) * Pitch() - std::max(0.0f, b.h - margin.V()));
+}
+
+bool FileTreeView::ShowScrollBar() const { return ShowScrollBarProp(*this); }
+
+void FileTreeView::ScrollTo(float offset) {
+    const float clamped = std::clamp(offset, 0.0f, MaxScroll());
+    if (std::abs(clamped - scroll_) < 0.01f) return;
+    scroll_ = clamped;
+    Invalidate(AffectsRender);
+}
+
+Rect FileTreeView::ScrollbarTrack() const { return wui::ScrollbarTrack(*this); }
+
+float FileTreeView::ScrollbarThumbHeight() const {
+    return wui::ScrollbarThumbHeight(*this, static_cast<float>(RowCount()) * Pitch());
+}
+
+float FileTreeView::ScrollbarThumbTop() const {
+    return wui::ScrollbarThumbTop(*this, static_cast<float>(RowCount()) * Pitch(), scroll_,
+                                  MaxScroll());
+}
+
+void FileTreeView::BeginScrollbarDrag(const Point& local) {
+    if (!ShowScrollBar() || MaxScroll() <= 0) return;
+    float x = 0;
+    float y = 0;
+    ScrollbarPointerState(*this, local, y, x);
+    const Rect track = ScrollbarTrack();
+    if (!track.Contains(Point{x, y})) return;
+    const float thumbH = ScrollbarThumbHeight();
+    const float thumbTop = ScrollbarThumbTop();
+    if (thumbH > 0 && y >= thumbTop && y <= thumbTop + thumbH) {
+        scrollbarGrab_ = y - thumbTop;
+    } else {
+        scrollbarGrab_ = std::max(1.0f, thumbH) * 0.5f;
+        const float travel = std::max(1.0f, track.h - thumbH);
+        const float t = std::clamp((y - track.y - scrollbarGrab_) / travel, 0.0f, 1.0f);
+        ScrollTo(t * MaxScroll());
+    }
+    scrollbarDragging_ = true;
+    Invalidate(AffectsRender);
+}
+
+void FileTreeView::UpdateScrollbarDrag(const Point& local) {
+    if (!scrollbarDragging_) return;
+    float x = 0;
+    float y = 0;
+    ScrollbarPointerState(*this, local, y, x);
+    const Rect track = ScrollbarTrack();
+    const float travel = std::max(1.0f, track.h - ScrollbarThumbHeight());
+    const float t = std::clamp((y - track.y - scrollbarGrab_) / travel, 0.0f, 1.0f);
+    ScrollTo(t * MaxScroll());
+}
+
+void FileTreeView::EndScrollbarDrag() {
+    if (!scrollbarDragging_) return;
+    scrollbarDragging_ = false;
+    Invalidate(AffectsRender);
 }
 
 Size FileTreeView::Measure(const Size& available) {
@@ -267,7 +391,9 @@ void FileTreeView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     const Color selectedFill = PropColor(*this, "SelectionFill", palette, Token::ControlFill);
     const std::wstring family = FontFamily();
 
-    ctx.PushClip(box);
+    ctx.PushClip(Rect{box.x, box.y,
+                      ShowScrollBar() && MaxScroll() > 0 ? std::max(0.0f, box.w - 8.0f) : box.w,
+                      box.h});
     static const std::vector<FileTreeModel::Row> kNoRows;
     const auto& rows = model_ ? model_->Rows() : kNoRows;
     for (size_t i = 0; i < rows.size(); ++i) {
@@ -301,14 +427,23 @@ void FileTreeView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
                      WeightNormal, TextAlign::Left, family);
     }
     ctx.PopClip();
+    PaintScrollbar(ctx, palette, *this, static_cast<float>(RowCount()) * Pitch(), scroll_, MaxScroll());
 }
 
 void FileTreeView::OnPointerDown(const Point& local) {
+    if (ScrollbarHit(*this, local)) {
+        BeginScrollbarDrag(local);
+        return;
+    }
     pressed_ = RowAtPoint(local);
     if (pressed_ >= 0) SetSelectedIndex(pressed_);
 }
 
 void FileTreeView::OnPointerUp(const Point& local) {
+    if (scrollbarDragging_) {
+        EndScrollbarDrag();
+        return;
+    }
     const int hit = RowAtPoint(local);
     const int pressed = pressed_;
     pressed_ = -1;
@@ -326,6 +461,10 @@ void FileTreeView::OnPointerUp(const Point& local) {
 }
 
 void FileTreeView::OnPointerMove(const Point& local) {
+    if (scrollbarDragging_) {
+        UpdateScrollbarDrag(local);
+        return;
+    }
     const int hit = RowAtPoint(local);
     if (hit != hover_) {
         hover_ = hit;
@@ -335,6 +474,7 @@ void FileTreeView::OnPointerMove(const Point& local) {
 
 void FileTreeView::OnPointerLeave() {
     Widget::OnPointerLeave();
+    EndScrollbarDrag();
     if (hover_ != -1) {
         hover_ = -1;
         Invalidate(AffectsRender);
@@ -342,10 +482,7 @@ void FileTreeView::OnPointerLeave() {
 }
 
 bool FileTreeView::OnPointerWheel(float deltaLines) {
-    const float next = std::max(0.0f, std::min(scroll_ - deltaLines * Pitch(), MaxScroll()));
-    if (std::abs(next - scroll_) < 0.01f) return true;
-    scroll_ = next;
-    Invalidate(AffectsRender);
+    ScrollTo(scroll_ - deltaLines * Pitch());
     return true;
 }
 
@@ -398,7 +535,67 @@ void OutlineView::SetSelectedLine(size_t line) {
 float OutlineView::Pitch() const { return std::max(16.0f, Prop(*this, "ItemHeight", 24.0f)); }
 
 float OutlineView::MaxScroll() const {
-    return std::max(0.0f, static_cast<float>(entries_.size()) * Pitch() - Bounds().h);
+    const Rect b = Bounds();
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    return std::max(0.0f, static_cast<float>(entries_.size()) * Pitch() - std::max(0.0f, b.h - margin.V()));
+}
+
+bool OutlineView::ShowScrollBar() const { return ShowScrollBarProp(*this); }
+
+void OutlineView::ScrollTo(float offset) {
+    const float clamped = std::clamp(offset, 0.0f, MaxScroll());
+    if (std::abs(clamped - scroll_) < 0.01f) return;
+    scroll_ = clamped;
+    Invalidate(AffectsRender);
+}
+
+Rect OutlineView::ScrollbarTrack() const { return wui::ScrollbarTrack(*this); }
+
+float OutlineView::ScrollbarThumbHeight() const {
+    return wui::ScrollbarThumbHeight(*this, static_cast<float>(entries_.size()) * Pitch());
+}
+
+float OutlineView::ScrollbarThumbTop() const {
+    return wui::ScrollbarThumbTop(*this, static_cast<float>(entries_.size()) * Pitch(), scroll_,
+                                  MaxScroll());
+}
+
+void OutlineView::BeginScrollbarDrag(const Point& local) {
+    if (!ShowScrollBar() || MaxScroll() <= 0) return;
+    float x = 0;
+    float y = 0;
+    ScrollbarPointerState(*this, local, y, x);
+    const Rect track = ScrollbarTrack();
+    if (!track.Contains(Point{x, y})) return;
+    const float thumbH = ScrollbarThumbHeight();
+    const float thumbTop = ScrollbarThumbTop();
+    if (thumbH > 0 && y >= thumbTop && y <= thumbTop + thumbH) {
+        scrollbarGrab_ = y - thumbTop;
+    } else {
+        scrollbarGrab_ = std::max(1.0f, thumbH) * 0.5f;
+        const float travel = std::max(1.0f, track.h - thumbH);
+        const float t = std::clamp((y - track.y - scrollbarGrab_) / travel, 0.0f, 1.0f);
+        ScrollTo(t * MaxScroll());
+    }
+    scrollbarDragging_ = true;
+    Invalidate(AffectsRender);
+}
+
+void OutlineView::UpdateScrollbarDrag(const Point& local) {
+    if (!scrollbarDragging_) return;
+    float x = 0;
+    float y = 0;
+    ScrollbarPointerState(*this, local, y, x);
+    const Rect track = ScrollbarTrack();
+    const float travel = std::max(1.0f, track.h - ScrollbarThumbHeight());
+    const float t = std::clamp((y - track.y - scrollbarGrab_) / travel, 0.0f, 1.0f);
+    ScrollTo(t * MaxScroll());
+}
+
+void OutlineView::EndScrollbarDrag() {
+    if (!scrollbarDragging_) return;
+    scrollbarDragging_ = false;
+    Invalidate(AffectsRender);
 }
 
 Size OutlineView::Measure(const Size& available) {
@@ -460,7 +657,9 @@ void OutlineView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     const Color selectedFill = PropColor(*this, "SelectionFill", palette, Token::ControlFill);
     const std::wstring family = FontFamily();
 
-    ctx.PushClip(box);
+    ctx.PushClip(Rect{box.x, box.y,
+                      ShowScrollBar() && MaxScroll() > 0 ? std::max(0.0f, box.w - 8.0f) : box.w,
+                      box.h});
     for (size_t i = 0; i < entries_.size(); ++i) {
         const Rect row = RowBounds(i);
         if (row.y + row.h < box.y) continue;
@@ -476,11 +675,23 @@ void OutlineView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
                      WeightNormal, TextAlign::Left, family);
     }
     ctx.PopClip();
+    PaintScrollbar(ctx, palette, *this, static_cast<float>(entries_.size()) * Pitch(), scroll_,
+                   MaxScroll());
 }
 
-void OutlineView::OnPointerDown(const Point& local) { pressed_ = RowAtPoint(local); }
+void OutlineView::OnPointerDown(const Point& local) {
+    if (ScrollbarHit(*this, local)) {
+        BeginScrollbarDrag(local);
+        return;
+    }
+    pressed_ = RowAtPoint(local);
+}
 
 void OutlineView::OnPointerUp(const Point& local) {
+    if (scrollbarDragging_) {
+        EndScrollbarDrag();
+        return;
+    }
     const int hit = RowAtPoint(local);
     const int pressed = pressed_;
     pressed_ = -1;
@@ -490,6 +701,10 @@ void OutlineView::OnPointerUp(const Point& local) {
 }
 
 void OutlineView::OnPointerMove(const Point& local) {
+    if (scrollbarDragging_) {
+        UpdateScrollbarDrag(local);
+        return;
+    }
     const int hit = RowAtPoint(local);
     if (hit != hover_) {
         hover_ = hit;
@@ -499,6 +714,7 @@ void OutlineView::OnPointerMove(const Point& local) {
 
 void OutlineView::OnPointerLeave() {
     Widget::OnPointerLeave();
+    EndScrollbarDrag();
     if (hover_ != -1) {
         hover_ = -1;
         Invalidate(AffectsRender);
@@ -506,10 +722,7 @@ void OutlineView::OnPointerLeave() {
 }
 
 bool OutlineView::OnPointerWheel(float deltaLines) {
-    const float next = std::max(0.0f, std::min(scroll_ - deltaLines * Pitch(), MaxScroll()));
-    if (std::abs(next - scroll_) < 0.01f) return true;
-    scroll_ = next;
-    Invalidate(AffectsRender);
+    ScrollTo(scroll_ - deltaLines * Pitch());
     return true;
 }
 

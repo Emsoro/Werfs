@@ -7068,6 +7068,81 @@ TEST("outline: rows indent by heading level and a click reports its line") {
     CHECK_EQ(view.SelectedIndex(), 1);
 }
 
+TEST("outline: a scrollbar drags to the bottom row and it can be selected") {
+    OutlineView view;
+    size_t jumped = static_cast<size_t>(-1);
+    view.OnJump = [&jumped](size_t line) { jumped = line; };
+    std::vector<OutlineEntry> entries;
+    for (int i = 0; i < 20; ++i) entries.push_back({L"Heading", 0, static_cast<size_t>(100 + i)});
+    view.SetEntries(std::move(entries));
+    view.ForceLayout(Size{220, 120});
+
+    CHECK(view.ScrollOffset() == 0.0f);
+    RecordingPaintContext rec;
+    view.OnPaint(rec, MakePalette(ThemeKind::Light));
+    const size_t withBar = rec.OpCount();
+    CHECK(withBar > 0);
+
+    Rect track = view.ScrollbarTrack();
+    float thumbH = view.ScrollbarThumbHeight();
+    float thumbTop = view.ScrollbarThumbTop();
+    CHECK(track.h > thumbH);
+    CHECK_NEAR(thumbTop, track.y, 0.5);
+
+    // Grab the thumb and drag it to the very end of the track.
+    const Point grip{track.x + track.w * 0.5f, thumbTop + thumbH * 0.5f};
+    view.OnPointerDown(grip);
+    view.OnPointerMove(Point{grip.x, track.y + track.h - 1.0f});
+    view.OnPointerUp(Point{grip.x, track.y + track.h - 1.0f});
+
+    CHECK(view.ScrollOffset() > 0.0f);
+    thumbTop = view.ScrollbarThumbTop();
+    CHECK_NEAR(thumbTop + thumbH, track.y + track.h, 2.0);
+
+    rec.Clear();
+    view.OnPaint(rec, MakePalette(ThemeKind::Light));
+    CHECK_EQ(rec.OpCount(), withBar); // track and thumb still paint at the bottom
+
+    // The last row is now on screen and a click reaches its jump callback.
+    const int last = static_cast<int>(view.RowCount()) - 1;
+    const Rect row = view.RowBounds(static_cast<size_t>(last));
+    CHECK(row.y >= view.Bounds().y);
+    CHECK(row.Bottom() <= view.Bounds().Bottom() + 1.0f);
+    CHECK_EQ(view.RowAtPoint(Point{row.x + 5, row.y + row.h * 0.5f}), last);
+    view.OnPointerDown(Point{row.x + 5, row.y + row.h * 0.5f});
+    view.OnPointerUp(Point{row.x + 5, row.y + row.h * 0.5f});
+    CHECK_EQ(jumped, size_t(119));
+    CHECK_EQ(view.SelectedIndex(), last);
+}
+
+TEST("navigation panes: ShowScrollBar=false hides the track and thumb") {
+    auto paintOps = [](Widget& pane) {
+        RecordingPaintContext rec;
+        pane.OnPaint(rec, MakePalette(ThemeKind::Light));
+        return rec.OpCount();
+    };
+
+    OutlineView outline;
+    outline.SetEntries({{L"One", 0, 1}, {L"Two", 0, 2}, {L"Three", 0, 3}});
+    outline.ForceLayout(Size{200, 48});
+    const size_t outlineWithBar = paintOps(outline);
+    outline.SetSlotValue(outline.SlotOf("ShowScrollBar"), Value::Bool(false));
+    CHECK(paintOps(outline) < outlineWithBar);
+
+    FakeFileSystem fs;
+    fs.dirs[L"root"] = {{L"root/a.md", L"a.md", false}, {L"root/b.md", L"b.md", false}};
+    FileSystem::Set(&fs);
+    FileTreeView files;
+    files.SetModel(std::make_shared<FileTreeModel>());
+    files.Model()->SetExtensions({std::wstring(L"md")});
+    files.SetRoot(L"root");
+    files.ForceLayout(Size{200, 24});
+    const size_t filesWithBar = paintOps(files);
+    files.SetSlotValue(files.SlotOf("ShowScrollBar"), Value::Bool(false));
+    CHECK(paintOps(files) < filesWithBar);
+    FileSystem::Set(nullptr);
+}
+
 // ===========================================================================
 // Chart data: downsampling
 //

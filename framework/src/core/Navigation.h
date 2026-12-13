@@ -123,20 +123,30 @@ public:
 
     int SelectedIndex() const { return selected_; }
     void SetSelectedIndex(int index);
+    void ScrollTo(float offset);
     // Test hooks: row geometry and what a point would do.
     size_t RowCount() const;
     Rect RowBounds(size_t index) const;
     int RowAtPoint(const Point& local) const;
     float ScrollOffset() const { return scroll_; }
+    Rect ScrollbarTrack() const;
+    float ScrollbarThumbHeight() const;
+    float ScrollbarThumbTop() const;
 
 private:
     float Pitch() const;
     float MaxScroll() const;
+    bool ShowScrollBar() const;
+    void BeginScrollbarDrag(const Point& local);
+    void UpdateScrollbarDrag(const Point& local);
+    void EndScrollbarDrag();
     std::shared_ptr<FileTreeModel> model_;
     float scroll_ = 0.0f;
     int hover_ = -1;
     int pressed_ = -1;
     int selected_ = -1;
+    bool scrollbarDragging_ = false;
+    float scrollbarGrab_ = 0.0f;
 };
 
 // ---------------------------------------------------------------------------
@@ -169,19 +179,29 @@ public:
 
     int SelectedIndex() const { return selected_; }
     void SetSelectedIndex(int index);
+    void ScrollTo(float offset);
     size_t RowCount() const { return entries_.size(); }
     Rect RowBounds(size_t index) const;
     int RowAtPoint(const Point& local) const;
     float ScrollOffset() const { return scroll_; }
+    Rect ScrollbarTrack() const;
+    float ScrollbarThumbHeight() const;
+    float ScrollbarThumbTop() const;
 
 private:
     float Pitch() const;
     float MaxScroll() const;
+    bool ShowScrollBar() const;
+    void BeginScrollbarDrag(const Point& local);
+    void UpdateScrollbarDrag(const Point& local);
+    void EndScrollbarDrag();
     std::vector<OutlineEntry> entries_;
     float scroll_ = 0.0f;
     int hover_ = -1;
     int pressed_ = -1;
     int selected_ = -1;
+    bool scrollbarDragging_ = false;
+    float scrollbarGrab_ = 0.0f;
 };
 
 } // namespace wui

@@ -479,6 +479,7 @@ void TypeRegistry::RegisterBuiltins() {
             t->Prop("SelectionFill", VType::Color,
                     Value::MakeColor(Color{0, 0, 0, 1, Token::ControlFill}), AffectsRender,
                     BindingMode::OneWay, true, true);
+            t->Prop("ShowScrollBar", VType::Bool, Value::Bool(true), AffectsRender);
             return t;
         };
         add(makePane([] { return std::make_shared<FileTreeView>(); }, "wui/FileTreeView"));
