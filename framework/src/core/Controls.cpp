@@ -4530,7 +4530,12 @@ void TabView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
             ctx.DrawLine(Point{cx, cy - 5.0f}, Point{cx, cy + 5.0f}, textPrimary, 1.3f);
         } else {
             ctx.FillRoundRect(add, 4.0f, controlFill);
-            ctx.DrawText(L"+", add, textPrimary, 16.0f, WeightNormal, TextAlign::Center);
+            // A glyph's weight follows the font; draw the plus at the same 1.5 DIP
+            // stroke as the app's small SVG icons so the two affordances match.
+            const float cx = add.x + add.w * 0.5f;
+            const float cy = add.y + add.h * 0.5f;
+            ctx.DrawLine(Point{cx - 5.0f, cy}, Point{cx + 5.0f, cy}, textPrimary, 1.5f);
+            ctx.DrawLine(Point{cx, cy - 5.0f}, Point{cx, cy + 5.0f}, textPrimary, 1.5f);
         }
     }
     ctx.PopClip();
