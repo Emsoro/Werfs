@@ -3959,6 +3959,32 @@ TEST("hyperlinkbutton: ToolTip is hover-only and TextTrimming clips the label") 
     CHECK(hover.Text().find("Open docs") != std::string::npos);
 }
 
+TEST("button: ToolTip is hover-only") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile(R"WAML(
+<Page><Button x:Name="b" Content="Save" ToolTip="Save annotations"/></Page>)WAML", bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{120, 60});
+    Widget* b = root->FindByName("b");
+    CHECK(b != nullptr);
+    if (!b) return;
+
+    RecordingPaintContext idle;
+    b->OnPaint(idle, MakePalette(ThemeKind::Light));
+    CHECK(idle.Text().find("Save annotations") == std::string::npos);
+    b->OnPointerEnter();
+    RecordingPaintContext hover;
+    b->OnPaint(hover, MakePalette(ThemeKind::Light));
+    CHECK(hover.Text().find("Save annotations") != std::string::npos);
+    b->OnPointerLeave();
+    RecordingPaintContext after;
+    b->OnPaint(after, MakePalette(ThemeKind::Light));
+    CHECK(after.Text().find("Save annotations") == std::string::npos);
+}
+
 TEST("hyperlinkbutton: invokes its command when clicked") {
     DiagnosticBag bag;
     Widget* link = MakeWidget("HyperlinkButton", "Content=\"Docs\"", bag);

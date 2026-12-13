@@ -989,6 +989,28 @@ void Button::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     // Padding -- see the caption buttons in samples/showcase.
     ctx.DrawText(Get<std::wstring>(SlotOf("Content")), textBox, fg, Get<float>(SlotOf("FontSize")),
                  Get<int>(SlotOf("FontWeight")), TextAlign::Center);
+    // Hover-only label for compact buttons (text or image-overlay icons). The bubble
+    // is paint-only, so it never claims the pointer or changes the button's hit area.
+    if (hovered_) {
+        const int tipSlot = SlotOf("ToolTip");
+        const std::wstring tip = tipSlot >= 0 ? Get<std::wstring>(tipSlot) : std::wstring();
+        if (!tip.empty()) {
+            constexpr float tipFont = 11.0f;
+            constexpr float padX = 8.0f;
+            constexpr float padY = 4.0f;
+            ITextService* svc = TextSystem::Get();
+            const float tipTextW = svc ? svc->Measure(tip, tipFont, WeightNormal).w
+                                       : static_cast<float>(tip.size()) * tipFont * 0.55f;
+            const float tipLineH = svc ? svc->LineHeight(tipFont) : tipFont * 1.33f;
+            const float w = std::min(tipTextW + padX * 2.0f, 520.0f);
+            const float h = tipLineH + padY * 2.0f;
+            const Rect bubble{std::max(0.0f, box.x + box.w - w), box.y + box.h + 2.0f, w, h};
+            ctx.FillRoundRect(bubble, 4.0f, palette.colors[static_cast<int>(Token::CardBackground)]);
+            ctx.StrokeRect(bubble, palette.colors[static_cast<int>(Token::CardBorder)], 1.0f, 4.0f);
+            ctx.DrawText(tip, bubble, palette.colors[static_cast<int>(Token::TextPrimary)],
+                         tipFont, WeightNormal, TextAlign::Center);
+        }
+    }
 }
 
 Widget* Button::HitTest(const Point& p) {
