@@ -1635,6 +1635,42 @@ TEST("input: keyboard activates focused button") {
     CHECK_EQ(calls, 2);
 }
 
+TEST("button: FocusVisual=False hides the focused outline but keeps focus") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile(
+        "<StackPanel><Button x:Name=\"Plain\" FocusVisual=\"False\"/>"
+        "<Button x:Name=\"Ring\"/></StackPanel>",
+        bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{240, 100});
+    auto* plain = dynamic_cast<Button*>(root->FindByName("Plain"));
+    auto* ring = dynamic_cast<Button*>(root->FindByName("Ring"));
+    CHECK(plain != nullptr);
+    CHECK(ring != nullptr);
+    if (!plain || !ring) return;
+
+    plain->SetFocused(true);
+    ring->SetFocused(true);
+    CHECK(plain->Focused());
+    CHECK(ring->Focused());
+
+    RecordingPaintContext plainPaint;
+    RecordingPaintContext ringPaint;
+    plain->OnPaint(plainPaint, MakePalette(ThemeKind::Light));
+    ring->OnPaint(ringPaint, MakePalette(ThemeKind::Light));
+    auto strokes = [](const std::string& text) {
+        int count = 0;
+        for (size_t p = text.find("stroke "); p != std::string::npos;
+             p = text.find("stroke ", p + 7)) ++count;
+        return count;
+    };
+    CHECK_EQ(strokes(plainPaint.Text()), 0);
+    CHECK_EQ(strokes(ringPaint.Text()), 1);
+}
+
 TEST("input: disabled button ignores clicks") {
     InstallText();
     int calls = 0;

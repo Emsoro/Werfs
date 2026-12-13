@@ -970,7 +970,11 @@ void Button::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     const float borderWidth = std::max({borderThickness.l, borderThickness.t,
                                         borderThickness.r, borderThickness.b});
     if (border.a > 0 && borderWidth > 0) ctx.StrokeRect(box, border, borderWidth, radius);
-    if (focused_) {
+    // Icon-only buttons can stay focused (Enter/Space still work) without keeping a
+    // visible ring after a mouse click. Default true preserves keyboard feedback.
+    const int focusVisualSlot = SlotOf("FocusVisual");
+    const bool showFocusVisual = focusVisualSlot < 0 || Get<bool>(focusVisualSlot);
+    if (focused_ && showFocusVisual) {
         ctx.StrokeRect(box.Inflate(1.0f),
                        palette.colors[static_cast<int>(Token::CardBorder)], 1.5f, radius + 1);
     }

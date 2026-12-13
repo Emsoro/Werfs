@@ -268,6 +268,9 @@ void TypeRegistry::RegisterBuiltins() {
         t->Prop("BorderThickness", VType::Thickness, Value::MakeThickness(Thickness{}), AffectsRender);
         t->Prop("Padding", VType::Thickness, Value::MakeThickness(Thickness{12, 6, 12, 6}),
                 AffectsMeasure);
+        // False keeps keyboard activation but hides the focus outline, which is
+        // what compact icon-only buttons want after a pointer click.
+        t->Prop("FocusVisual", VType::Bool, Value::Bool(true), AffectsRender);
         t->Prop("TabIndex", VType::Number, Value::Number(0), 0);
         add(t);
     }
