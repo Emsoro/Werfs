@@ -194,7 +194,7 @@ function Get-VersionPart {
 
 $VersionMajor = Get-VersionPart 'MAJOR' '0'
 $VersionMinor = Get-VersionPart 'MINOR' '22'
-$VersionPatch = Get-VersionPart 'PATCH' '0'
+$VersionPatch = Get-VersionPart 'PATCH' '1'
 $VersionBuild = Get-VersionPart 'BUILD' '0'
 $VersionString = "$VersionMajor.$VersionMinor.$VersionPatch.$VersionBuild"
 
