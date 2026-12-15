@@ -62,12 +62,15 @@ void ApplyCaretToIme(HWND hwnd, const CompositionCaret& caret) {
     form.ptCurrentPos.y = static_cast<LONG>(caret.y * scale);
     ImmSetCompositionWindow(context, &form);
 
-    // The candidate list needs its own rect; without it some IMEs put the list at the top
-    // left of the screen.
+    // The candidate list needs its own position; without it some IMEs put the list at
+    // the top left of the screen. CFS_CANDIDATEPOS takes the list's top-left, so it
+    // must be one line BELOW the composition caret or the list covers the field.
+    const Point candidatePos = ImeCandidatePosition(caret);
     CANDIDATEFORM candidate{};
     candidate.dwIndex = 0;
     candidate.dwStyle = CFS_CANDIDATEPOS;
-    candidate.ptCurrentPos = form.ptCurrentPos;
+    candidate.ptCurrentPos.x = static_cast<LONG>(candidatePos.x * scale);
+    candidate.ptCurrentPos.y = static_cast<LONG>(candidatePos.y * scale);
     ImmSetCandidateWindow(context, &candidate);
 
     ImmReleaseContext(hwnd, context);

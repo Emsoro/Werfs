@@ -20,6 +20,7 @@
 #include "AppWindow.h"
 #include "Diagnostics.h"
 #include "Resources.h"
+#include "Telemetry.h"
 #include "Waml.h"
 #include "Widget.h"
 
@@ -177,12 +178,27 @@ int RunInternal(HINSTANCE instance, const HostOptions& options, std::shared_ptr<
         // windowed path without needing an interactive desktop.
         g_window->Show();
         const bool rendered = g_window->RenderFrame();
+        // Exercise the F12 diagnostics path in the headless window selftest: the
+        // panel uses the same PaintCtx primitives as the document, so a broken
+        // inspector would fail here rather than only on a developer's desktop.
+        if (g_window->Hwnd()) {
+            auto hwnd = static_cast<HWND>(g_window->Hwnd());
+            SendMessageW(hwnd, WM_KEYDOWN, VK_F12, 0);
+            SendMessageW(hwnd, WM_KEYUP, VK_F12, 0);
+            g_window->RenderFrame();
+            SendMessageW(hwnd, WM_KEYDOWN, VK_F12, 0);
+            SendMessageW(hwnd, WM_KEYUP, VK_F12, 0);
+        }
         RECT rc{};
         if (g_window->Hwnd()) GetWindowRect(static_cast<HWND>(g_window->Hwnd()), &rc);
         std::printf("window %ldx%ld, d2d target %s\n", rc.right - rc.left, rc.bottom - rc.top,
                     rendered ? "ok" : "MISSING");
         const size_t errors = BindingErrorCount();
         if (errors != 0) std::printf("binding errors at runtime: %zu\n", errors);
+        const FrameTelemetry& t = g_window->Telemetry();
+        std::printf("frames=%llu avg_layout=%.3fms avg_paint=%.3fms p95=%.3fms fps=%.1f\n",
+                    static_cast<unsigned long long>(t.frame_count()), t.avg_layout_ms(),
+                    t.avg_paint_ms(), t.p95_frame_ms(), t.estimated_fps());
         const bool ok = rendered && errors == 0;
         std::printf("%s\n", ok ? "SELFTEST OK" : "SELFTEST FAIL: bindings or target");
         g_window->Close();

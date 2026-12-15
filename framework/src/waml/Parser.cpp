@@ -11,6 +11,7 @@
 #include "Controls.h"
 #include "Converters.h"
 #include "VisualStates.h"
+#include "StyleRegistry.h"
 #include "StyleTriggers.h"
 #include "Widget.h"
 
@@ -913,10 +914,13 @@ public:
                     key.back() == '}') {
                     key = key.substr(marker.size(), key.size() - marker.size() - 1);
                 }
-                const StyleDesc* style = doc_.FindStyle(key);
+                StyleOwner styleOwner;
+                const StyleDesc* style = doc_.FindStyleWithOwner(key, &styleOwner);
                 if (!style) {
                     std::vector<std::string> keys;
                     CollectStyleKeys(keys);
+                    for (const auto& globalKey : StyleRegistry::Instance().Keys())
+                        keys.push_back(globalKey);
                     auto suggestions = SuggestNames(key, keys);
                     std::string msg = "style '" + key + "' is not defined";
                     if (!suggestions.empty()) {
@@ -934,7 +938,8 @@ public:
                     continue;
                 }
                 node->style = style;
-                node->styleOwner = doc_.styles;
+                node->styleKey = key;
+                node->styleOwner = styleOwner ? styleOwner : doc_.styles;
                 continue;
             }
             const PropertyDescriptor* desc = type->FindProperty(attr.name);
@@ -1885,6 +1890,7 @@ std::shared_ptr<NodeDesc> CloneTree(const NodeDesc& src) {
     // CompiledDocument, which outlives every template instance. Dropping it here was
     // the difference between a styled list row and an unstyled one.
     copy->style = src.style;
+    copy->styleKey = src.styleKey;
     copy->styleOwner = src.styleOwner;
     if (src.templateRoot) copy->templateRoot = CloneTree(*src.templateRoot);
     for (const auto& c : src.children) copy->children.push_back(CloneTree(*c));
@@ -1894,12 +1900,15 @@ std::shared_ptr<NodeDesc> CloneTree(const NodeDesc& src) {
     return copy;
 }
 
-std::shared_ptr<DataTemplate> BuildTemplate(const NodeDesc& tmplNode, ITextService* text) {
+std::shared_ptr<DataTemplate> BuildTemplate(const NodeDesc& tmplNode, ITextService* text,
+                                            const StyleScope* scope) {
     auto tmpl = std::make_shared<DataTemplate>();
     tmpl->origin = "template@" + std::to_string(tmplNode.offset);
     if (!tmplNode.templateRoot) return tmpl;
     auto rootCopy = CloneTree(*tmplNode.templateRoot);
-    tmpl->instantiate = [rootCopy, text]() -> WidgetPtr { return InstantiateNode(*rootCopy, text); };
+    tmpl->instantiate = [rootCopy, text, scope]() -> WidgetPtr {
+        return InstantiateNode(*rootCopy, text, scope);
+    };
     return tmpl;
 }
 
@@ -1933,6 +1942,33 @@ const StyleDesc* CompiledDocument::FindStyle(const std::string& key) const {
     return nullptr;
 }
 
+const StyleDesc* CompiledDocument::FindStyleWithOwner(const std::string& key,
+                                                      StyleOwner* owner) const {
+    for (const auto& s : pendingStyles) {
+        if (s->key == key) {
+            if (owner) {
+                // pendingStyles is only alive during collection; the frozen
+                // vector owns the same StyleDesc instances afterwards.
+                if (styles) *owner = styles;
+            }
+            return s.get();
+        }
+    }
+    if (styles) {
+        for (const auto& s : *styles) {
+            if (s->key == key) {
+                if (owner) *owner = styles;
+                return s.get();
+            }
+        }
+    }
+    if (const StyleDesc* shared = StyleRegistry::Instance().Find(key)) {
+        if (owner) *owner = StyleRegistry::Instance().OwnerHandle();
+        return shared;
+    }
+    return nullptr;
+}
+
 const ResourceValue* CompiledDocument::FindResource(const std::string& key) const {
     for (const auto& r : resources) {
         if (r.key == key) return &r;
@@ -1940,7 +1976,7 @@ const ResourceValue* CompiledDocument::FindResource(const std::string& key) cons
     return nullptr;
 }
 
-WidgetPtr InstantiateNode(const NodeDesc& node, ITextService* text) {
+WidgetPtr InstantiateNode(const NodeDesc& node, ITextService* text, const StyleScope* scope) {
     if (!node.type) return nullptr;
     if (node.typeName == "wui/DataTemplate") return nullptr; // Built by BuildTemplate().
     WidgetPtr widget = node.type->Create();
@@ -1948,16 +1984,31 @@ WidgetPtr InstantiateNode(const NodeDesc& node, ITextService* text) {
     widget->BindType(node.type);
     if (!node.name.empty()) widget->SetName(node.name);
 
+    // A scope replaces the document's style by key at this single point. Because
+    // local attributes are applied afterwards, "local > style" still holds, and
+    // trigger/state hosts below see the resolved chain and its owner.
+    const StyleDesc* style = node.style;
+    StyleOwner styleOwner = node.styleOwner;
+    if (scope && !node.styleKey.empty()) {
+        StyleOwner scopedOwner;
+        if (const StyleDesc* scoped = scope->Find(node.styleKey, &scopedOwner)) {
+            if (scoped->AppliesTo(node.typeName)) {
+                style = scoped;
+                styleOwner = scopedOwner;
+            }
+        }
+    }
+
     // Styles first, base-most first, so a derived style overrides its parent and
     // the node's own attributes override both. This is the precedence users expect
     // and the reason a style never has to be "turned off": writing the attribute
     // inline wins.
-    if (node.style) {
+    if (style) {
         // Collect the chain root-first. Depth is bounded by the cycle check in the
         // validator, so a small fixed array avoids an allocation per node.
         const StyleDesc* chain[16];
         size_t depth = 0;
-        for (const StyleDesc* s = node.style; s != nullptr && depth < 16; s = s->basedOn) {
+        for (const StyleDesc* s = style; s != nullptr && depth < 16; s = s->basedOn) {
             chain[depth++] = s;
         }
         while (depth > 0) {
@@ -1970,7 +2021,7 @@ WidgetPtr InstantiateNode(const NodeDesc& node, ITextService* text) {
 
     for (const auto& entry : node.properties) {
         if (entry.templateNode) {
-            auto tmpl = BuildTemplate(*entry.templateNode, text);
+            auto tmpl = BuildTemplate(*entry.templateNode, text, scope);
             widget->SetSlotValue(entry.slot, Value::Ref(tmpl));
             continue;
         }
@@ -1992,7 +2043,7 @@ WidgetPtr InstantiateNode(const NodeDesc& node, ITextService* text) {
     }
 
     for (const auto& child : node.children) {
-        WidgetPtr childWidget = InstantiateNode(*child, text);
+        WidgetPtr childWidget = InstantiateNode(*child, text, scope);
         if (childWidget) widget->AddChild(childWidget);
     }
     widget->AttachBindings(text);
@@ -2006,9 +2057,9 @@ WidgetPtr InstantiateNode(const NodeDesc& node, ITextService* text) {
     //  * after bindings, so a trigger that watches a BOUND property sees the bound
     //    value immediately instead of the default (a checkbox bound to a VM whose
     //    IsChecked starts true must look checked on the first paint).
-    if (node.style) {
+    if (style) {
         std::vector<const StyleDesc*> chain;
-        for (const StyleDesc* s = node.style; s != nullptr; s = s->basedOn) chain.push_back(s);
+        for (const StyleDesc* s = style; s != nullptr; s = s->basedOn) chain.push_back(s);
         // Attach wants base-most first; the walk above produced derived-first.
         std::reverse(chain.begin(), chain.end());
         // Slots this element set inline. A trigger must not write them: local >
@@ -2018,19 +2069,19 @@ WidgetPtr InstantiateNode(const NodeDesc& node, ITextService* text) {
             if (!entry.binding.isBinding) localSlots.push_back(entry.slot);
         }
         widget->SetTriggerHost(
-            StyleTriggerHost::Attach(widget.get(), chain, localSlots, node.styleOwner));
+            StyleTriggerHost::Attach(widget.get(), chain, localSlots, styleOwner));
         // Visual states ride on the same chain. Snap rather than fade on attach: the first
         // paint must show the state the control is actually in, not a fade from nothing.
         widget->SetVisualStateHost(
-            VisualStateHost::Attach(widget.get(), chain, node.styleOwner));
+            VisualStateHost::Attach(widget.get(), chain, styleOwner));
         if (widget->VisualStates() != nullptr) widget->UpdateVisualState(false);
     }
     return widget;
 }
 
-WidgetPtr CompiledDocument::Instantiate(ITextService* text) const {
+WidgetPtr CompiledDocument::Instantiate(ITextService* text, const StyleScope* scope) const {
     if (!root) return nullptr;
-    return InstantiateNode(*root, text);
+    return InstantiateNode(*root, text, scope);
 }
 
 } // namespace wui

@@ -44,6 +44,7 @@ namespace wui {
 class Widget;
 class ITextService;
 class RefObject;
+class FrameTelemetry;
 
 // What an app asks for: properties of the WINDOW, never seen by the page.
 struct WindowDesc {
@@ -164,6 +165,8 @@ public:
     // dpi / 96, read from the system DPI. Layout and hit testing run in DIPs;
     // window messages carry physical pixels, so every coordinate crosses this.
     float Scale() const;
+    // Rolling frame timings for this window. Header-only ring, no per-frame heap.
+    const FrameTelemetry& Telemetry() const;
 
     // Shows the window and paints it once. Separate from Run so a self test can
     // prove the windowed path without an interactive desktop.

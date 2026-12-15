@@ -334,6 +334,13 @@ public:
     // The hosted widget tree, when this layer has one. Used by a control that
     // needs to keep a list's visual selection in sync with its own highlight.
     virtual Widget* Content() { return nullptr; }
+    // Visible name for accessibility. Layers that only paint rows (menus,
+    // dialogs, tooltips) have no widget tree, but still need a readable top-level
+    // node when the overlay replaces the document in the semantic tree.
+    virtual std::wstring AutomationName() const { return {}; }
+    // A tooltip also declines light dismiss, but it must not hide the document
+    // from assistive technology. Only layers that truly own the screen return true.
+    virtual bool IsModal() const { return !LightDismiss(); }
     // Menu layers expose how deep the open chain is and where each panel sits.
     // The host does not need this to dispatch input, but a headless driver (or a
     // debugger) can now click a third-level row using the same coordinates a

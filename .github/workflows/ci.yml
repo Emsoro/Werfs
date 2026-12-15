@@ -1,0 +1,30 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  win-release:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build all targets
+        run: pwsh -File build.ps1 all
+
+      - name: Unit tests
+        run: .\build\release\waml_tests.exe
+
+      - name: Windowed self test
+        run: .\build\release\waml_basic.exe --selftest
+
+      - name: Interaction acceptance
+        run: .\build\release\waml_interact.exe
+
+      - name: Performance baseline
+        run: .\build\release\waml_bench.exe

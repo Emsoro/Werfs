@@ -11,6 +11,10 @@ ITextInputService* g_service = nullptr;
 IClipboardService* g_clipboard = nullptr;
 } // namespace
 
+Point ImeCandidatePosition(const CompositionCaret& caret) {
+    return Point{caret.x, caret.y + (caret.lineHeight > 0.0f ? caret.lineHeight : 0.0f)};
+}
+
 void TextInputSystem::Set(ITextInputService* service) { g_service = service; }
 
 ITextInputService* TextInputSystem::Get() { return g_service; }

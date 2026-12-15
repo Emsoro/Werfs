@@ -7,7 +7,9 @@
 #include "Virtualization.h"
 #include "Widget.h"
 
+#include <algorithm>
 #include <functional>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -457,6 +459,10 @@ private:
     std::shared_ptr<const Bitmap> bitmap_;
     std::wstring decodedSource_;
     int decodedSize_ = 0;
+    // Optional Foreground tint: recolour the monochrome SVG to a palette token
+    // (e.g. TextPrimary flips dark/light with the theme). Cached by resolved ARGB.
+    std::shared_ptr<const Bitmap> tintedBitmap_;
+    uint32_t tintedArgb_ = 0;
 };
 
 class PersonPicture : public Widget {
@@ -1293,18 +1299,46 @@ public:
     virtual std::vector<std::shared_ptr<ITreeItem>> TreeChildren() const = 0;
     virtual bool TreeExpanded() const = 0;
     virtual void SetTreeExpanded(bool expanded) = 0;
+    // Optional per-node icon path. The default keeps existing tree models source-compatible.
+    virtual std::wstring TreeIconKey() const { return {}; }
+};
+
+// A tree row with cells. Column 0 is the node title (and the chevron/indent);
+// further columns are plain text supplied by the model. Keeping this as an
+// extension of ITreeItem means TreeView can show the same model unchanged.
+class ITreeGridItem : public ITreeItem {
+public:
+    virtual size_t TreeColumnCount() const = 0;
+    virtual std::wstring TreeCell(size_t column) const = 0;
+};
+
+// Optional check state for trees that host checkbox rows. Kept separate from
+// ITreeItem so existing models stay source-compatible; 0/1/2 are
+// Unchecked/Checked/Indeterminate, matching the usual tri-state convention.
+class ITreeCheckItem {
+public:
+    virtual ~ITreeCheckItem() = default;
+    virtual int TreeCheckState() const = 0;
+    virtual void SetTreeCheckState(int state) = 0;
 };
 
 // The model used by WAML samples: a title, an expand flag and child nodes. It is
 // observable so a binding can show a node's title somewhere else and a command
 // can expand a branch without reaching into the control.
-class TreeNode final : public ObservableObject, public ITreeItem {
+class TreeNode final : public ObservableObject, public ITreeGridItem, public ITreeCheckItem {
 public:
     explicit TreeNode(std::wstring title);
 
     void Add(std::shared_ptr<TreeNode> child);
+    // Column 0 is Title; columns 1..N are additional grid cells.
+    void SetCell(size_t column, std::wstring text);
 
     std::wstring TreeTitle() const override { return Title.Get(); }
+    std::wstring TreeIconKey() const override { return IconKey.Get(); }
+    size_t TreeColumnCount() const override { return cells_.size() + 1; }
+    std::wstring TreeCell(size_t column) const override;
+    int TreeCheckState() const override { return CheckState.Get(); }
+    void SetTreeCheckState(int state) override { CheckState.Set(std::clamp(state, 0, 2)); }
     std::vector<std::shared_ptr<ITreeItem>> TreeChildren() const override;
     bool TreeExpanded() const override { return IsExpanded.Get(); }
     void SetTreeExpanded(bool expanded) override {
@@ -1322,10 +1356,13 @@ public:
     const std::vector<std::shared_ptr<TreeNode>>& Nodes() const { return children_; }
 
     ObservableProperty<std::wstring> Title{"Title"};
+    ObservableProperty<std::wstring> IconKey{"IconKey"};
     ObservableProperty<bool> IsExpanded{"IsExpanded", false};
+    ObservableProperty<int> CheckState{"CheckState", 0};
 
 private:
     std::vector<std::shared_ptr<TreeNode>> children_;
+    std::vector<std::wstring> cells_; // columns 1..N
 };
 
 class TreeView : public Widget, public IListObserver {
@@ -1365,17 +1402,27 @@ public:
 
 protected:
     float ScrollShiftForPointers() const override { return offset_; }
+    // Shared with TreeDataGrid: the grid reuses the tree's flattened model,
+    // selection and scrolling, and only replaces the row renderer.
+    void ClampScroll();
+    Rect ViewportRect() const;
+    void SelectRow(size_t row);
+    bool ToggleAt(const Point& local);
+    bool ToggleCheckAt(const Point& local);
+    std::wstring IconKeyFor(const RefPtr& item) const;
+    const Bitmap* IconBitmap(const std::wstring& key);
+    void Rebuild();
+    // Hook for subclasses that need a stable child order (TreeDataGrid sorting).
+    virtual void SortChildren(std::vector<std::shared_ptr<ITreeItem>>& /*children*/) {}
+    float ItemHeightPx() const { return itemHeight_; }
+    float ScrollPx() const { return offset_; }
+    int slotCheckBoxes_ = -1;
 
 private:
     void SubscribeSource();
     void UnsubscribeSource();
-    void Rebuild();
     void Flatten(const RefPtr& ref, int depth, size_t parent);
-    void ClampScroll();
-    Rect ViewportRect() const;
     void PublishState();
-    void SelectRow(size_t row);
-    bool ToggleAt(const Point& local);
     // The flattened rows are derived from model state, so the measure cache has to be
     // told when a node was expanded or collapsed behind the control's back.
     bool LayoutCacheUsable() const override { return flattenedAt_ == TreeNode::ExpansionEpoch; }
@@ -1397,8 +1444,37 @@ private:
     int slotItems_ = -1;
     int slotSelected_ = -1;
     int slotOffset_ = -1;
+    int slotIconKey_ = -1;
+    // Decoded once per path per tree; a paint must not hit the image decoder again.
+    std::map<std::string, std::shared_ptr<const Bitmap>> iconCache_;
     bool writingOffset_ = false;
     bool writingSelection_ = false;
+};
+
+// A single-column tree with extra text columns. It deliberately derives from
+// TreeView rather than owning a second model: flattening, expansion epochs,
+// selection, scroll binding and keyboard navigation all remain identical.
+class TreeDataGrid final : public TreeView {
+public:
+    TreeDataGrid();
+    void OnPaint(PaintCtx& ctx, const ThemePalette& palette) override;
+    void OnPointerDown(const Point& local) override;
+    void OnSlotChanged(int slot, const Value& value) override;
+
+protected:
+    void SortChildren(std::vector<std::shared_ptr<ITreeItem>>& children) override;
+
+private:
+    float HeaderHeight() const;
+    int ColumnCount() const;
+    int HeaderColumnAt(const Point& local) const;
+    void PublishSort();
+
+    int sortColumn_ = -1;
+    bool sortAscending_ = true;
+    int slotSortColumn_ = -1;
+    int slotSortAscending_ = -1;
+    bool writingSort_ = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -1466,6 +1542,7 @@ public:
     void OnPaint(PaintCtx& ctx, const ThemePalette& palette) override;
     Widget* HitTest(const Point& p) override;
     bool OnKeyDown(int vk) override;
+    bool OnKeyDown(int vk, int modifiers) override;
 
     void OnListChanged(const ListChange& change) override;
     void OnSlotChanged(int slot, const Value& value) override;

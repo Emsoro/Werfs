@@ -577,11 +577,41 @@ void TypeRegistry::RegisterBuiltins() {
                 AffectsRender, BindingMode::OneWay, true, true);
         t->Prop("ItemHeight", VType::Number, Value::Number(26), AffectsMeasure);
         t->Prop("Indent", VType::Number, Value::Number(16), AffectsMeasure);
+        t->Prop("IconKey", VType::Text, Value::Text(L""), AffectsRender);
         t->Prop("Padding", VType::Thickness, Value::MakeThickness(Thickness{}),
                 AffectsMeasure | AffectsRender);
         t->Prop("FontSize", VType::Number, Value::Number(12), AffectsRender);
         t->EnumProp("FontWeight", {"Normal", "Medium", "SemiBold", "Bold"}, WeightNormal, AffectsRender);
         t->Prop("ScrollOffset", VType::Number, Value::Number(0), AffectsRender, BindingMode::TwoWay);
+        t->Prop("ShowCheckBoxes", VType::Bool, Value::Bool(false),
+                AffectsMeasure | AffectsRender);
+        add(t);
+    }
+    {
+        auto t = std::make_shared<TypeInfo>(
+            "wui/TreeDataGrid", ContentModel::None,
+            []() -> WidgetPtr { return std::make_shared<TreeDataGrid>(); });
+        AddLayoutProps(*t);
+        t->Prop("ItemsSource", VType::Ref, Value::Null(), AffectsMeasure | AffectsRender,
+                BindingMode::OneWay);
+        t->Prop("SelectedItem", VType::Ref, Value::Null(), AffectsRender, BindingMode::TwoWay);
+        t->Prop("Background", VType::Color, Value::MakeColor(Color{0, 0, 0, 0, Token::None}),
+                AffectsRender, BindingMode::OneWay, true, true);
+        t->Prop("ItemHeight", VType::Number, Value::Number(26), AffectsMeasure);
+        t->Prop("Indent", VType::Number, Value::Number(16), AffectsMeasure);
+        t->Prop("IconKey", VType::Text, Value::Text(L""), AffectsRender);
+        t->Prop("Padding", VType::Thickness, Value::MakeThickness(Thickness{}),
+                AffectsMeasure | AffectsRender);
+        t->Prop("FontSize", VType::Number, Value::Number(12), AffectsRender);
+        t->EnumProp("FontWeight", {"Normal", "Medium", "SemiBold", "Bold"}, WeightNormal, AffectsRender);
+        t->Prop("ScrollOffset", VType::Number, Value::Number(0), AffectsRender, BindingMode::TwoWay);
+        t->Prop("ColumnCount", VType::Number, Value::Number(1), AffectsMeasure | AffectsRender);
+        t->Prop("ShowCheckBoxes", VType::Bool, Value::Bool(false),
+                AffectsMeasure | AffectsRender);
+        t->Prop("SortColumn", VType::Number, Value::Number(-1),
+                AffectsMeasure | AffectsRender, BindingMode::TwoWay);
+        t->Prop("SortAscending", VType::Bool, Value::Bool(true),
+                AffectsMeasure | AffectsRender, BindingMode::TwoWay);
         add(t);
     }
     {
@@ -1158,6 +1188,10 @@ void TypeRegistry::RegisterBuiltins() {
                                             []() -> WidgetPtr { return std::make_shared<SvgImage>(); });
         AddLayoutProps(*t);
         t->Prop("Source", VType::Text, Value::Text(L""), AffectsMeasure | AffectsRender);
+        // Token::None means keep the SVG's own colours. A token here recolours the
+        // whole icon to that palette entry, so one asset works in both themes.
+        t->Prop("Foreground", VType::Color,
+                Value::MakeColor(Color{0, 0, 0, 1, Token::None}), AffectsRender);
         add(t);
     }
     {

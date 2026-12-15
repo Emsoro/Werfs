@@ -2,6 +2,7 @@
 // WAML + MVVM spike test suite.
 #include "TestHarness.h"
 
+#include "A11y.h"
 #include "Animation.h"
 #include "Chart.h"
 #include "ChartData.h"
@@ -17,6 +18,7 @@
 #include "Overlay.h"
 #include "Resources.h"
 #include "SoftwareRender.h"
+#include "StyleRegistry.h"
 #include "StyleTriggers.h"
 #include "TextBuffer.h"
 #include "TextInput.h"
@@ -511,6 +513,151 @@ TEST("instantiate: tree structure and defaults") {
     CHECK(text->Get<std::wstring>(text->SlotOf("Text")) == L"A");
     // Unspecified property keeps the descriptor default.
     CHECK_NEAR(text->Get<float>(text->SlotOf("FontSize")), 14.0f, 0.001);
+}
+
+TEST("a11y: semantic tree maps widget roles, names, bounds and actions") {
+    DiagnosticBag bag;
+    auto doc = Compile(
+        "<StackPanel x:Name=\"panel\">"
+        "<TextBlock x:Name=\"label\" Text=\"Hello\"/>"
+        "<Button x:Name=\"go\">Go</Button>"
+        "<CheckBox x:Name=\"check\" IsChecked=\"true\">On</CheckBox>"
+        "</StackPanel>",
+        bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    CHECK(root != nullptr);
+    if (!root) return;
+    root->ForceLayout(Size{400, 200});
+
+    auto tree = BuildSemanticTree(root);
+    CHECK(tree != nullptr);
+    if (!tree) return;
+    CHECK(tree->role == A11yRole::Group);
+    CHECK_EQ(tree->children.size(), size_t(3));
+
+    SemanticNode* label = tree->children[0].get();
+    CHECK(label->role == A11yRole::Text);
+    CHECK(label->name == L"Hello");
+    CHECK(label->action == A11yAction::None);
+    CHECK(label->bounds.w > 0.0f && label->bounds.h > 0.0f);
+    CHECK(FindSemanticNode(tree.get(), root->FindByName("label")) == label);
+    CHECK(FindSemanticNodeAt(tree.get(),
+                             Point{label->bounds.x + 1.0f, label->bounds.y + 1.0f}) == label);
+
+    SemanticNode* button = tree->children[1].get();
+    CHECK(button->role == A11yRole::Button);
+    CHECK(button->name == L"Go");
+    CHECK(button->action == A11yAction::Invoke);
+    CHECK((button->state & A11yStateFocusable) != 0);
+
+    SemanticNode* check = tree->children[2].get();
+    CHECK(check->role == A11yRole::CheckBox);
+    CHECK(check->name == L"On");
+    CHECK(check->action == A11yAction::Toggle);
+    CHECK((check->state & A11yStateChecked) != 0);
+    CHECK((check->state & A11yStateSelected) != 0);
+}
+
+TEST("a11y: AutomationRole selects heading and status semantics") {
+    DiagnosticBag bag;
+    auto doc = Compile(
+        "<StackPanel>"
+        "<TextBlock AutomationRole=\"Heading\" Text=\"Title\"/>"
+        "<TextBlock AutomationRole=\"Status\" Text=\"Ready\"/>"
+        "</StackPanel>",
+        bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    CHECK(root != nullptr);
+    if (!root) return;
+    root->ForceLayout(Size{400, 200});
+
+    auto tree = BuildSemanticTree(root);
+    CHECK(tree != nullptr);
+    if (!tree) return;
+    CHECK_EQ(tree->children.size(), size_t(2));
+    CHECK(tree->children[0]->role == A11yRole::Heading);
+    CHECK(tree->children[0]->name == L"Title");
+    CHECK(tree->children[1]->role == A11yRole::Status);
+    CHECK(tree->children[1]->name == L"Ready");
+}
+
+TEST("a11y: collapsed widgets are not exposed") {
+    DiagnosticBag bag;
+    auto doc = Compile(
+        "<StackPanel><TextBlock Text=\"A\"/>"
+        "<TextBlock Text=\"B\" Visibility=\"Collapsed\"/></StackPanel>",
+        bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    CHECK(root != nullptr);
+    if (!root) return;
+    root->ForceLayout(Size{400, 200});
+
+    auto tree = BuildSemanticTree(root);
+    CHECK(tree != nullptr);
+    if (!tree) return;
+    CHECK_EQ(tree->children.size(), size_t(1));
+    CHECK(tree->children[0]->name == L"A");
+}
+
+TEST("a11y: modal dialog overlay hides the background tree") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile("<StackPanel><Button>Behind</Button></StackPanel>", bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    CHECK(root != nullptr);
+    if (!root) return;
+    root->ForceLayout(Size{600, 400});
+
+    auto layer = MakeDialogLayer(L"Confirm", L"Body", {}, [](int) {}, [] {});
+    CHECK(layer != nullptr);
+    if (!layer) return;
+    root->SetOverlay(layer.get());
+
+    bool modal = false;
+    auto tree = BuildSemanticTree(root, &modal);
+    CHECK(modal);
+    CHECK(tree != nullptr);
+    if (tree) {
+        CHECK(tree->role == A11yRole::Dialog);
+        CHECK(tree->name == L"Confirm");
+        CHECK(tree->children.empty());
+    }
+    root->SetOverlay(nullptr);
+}
+
+TEST("a11y: tooltip overlay does not hide the background tree") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile("<StackPanel><Button>Behind</Button></StackPanel>", bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    CHECK(root != nullptr);
+    if (!root) return;
+    root->ForceLayout(Size{600, 400});
+
+    auto layer = MakeToolTipLayer(L"Hint", Point{20, 20}, Size{600, 400});
+    CHECK(layer != nullptr);
+    if (!layer) return;
+    root->SetOverlay(layer.get());
+
+    bool modal = false;
+    auto tree = BuildSemanticTree(root, &modal);
+    CHECK(!modal);
+    CHECK(tree != nullptr);
+    if (tree) {
+        CHECK(tree->role == A11yRole::Group);
+        CHECK(tree->name == L"Hint");
+    }
+    root->SetOverlay(nullptr);
 }
 
 TEST("instantiate: bindings are attached but unresolved without DataContext") {
@@ -2995,6 +3142,83 @@ TEST("style: a local attribute overrides the style") {
     CHECK_NEAR(b->Get<Thickness>(b->SlotOf("Padding")).l, 30.0f, 0.01); // style still applies
 }
 
+TEST("style: a globally registered style is visible to another document") {
+    InstallText();
+    StyleRegistry::Instance().Clear();
+    DiagnosticBag bag;
+    auto source = Compile(R"WAML(
+<Page>
+  <Style x:Key="Shared" TargetType="Button">
+    <Setter Property="FontSize" Value="27"/>
+  </Style>
+</Page>)WAML",
+                          bag);
+    CHECK(source != nullptr);
+    if (!source) {
+        StyleRegistry::Instance().Clear();
+        return;
+    }
+    std::shared_ptr<StyleDesc> shared;
+    for (const auto& style : *source->styles) {
+        if (style->key == "Shared") shared = style;
+    }
+    CHECK(shared != nullptr);
+    if (!shared) {
+        StyleRegistry::Instance().Clear();
+        return;
+    }
+    StyleRegistry::Instance().Register(shared);
+
+    // This document never declares Shared; the global registry is the only source.
+    auto doc = Compile(R"WAML(
+<Page>
+  <Button x:Name="t" Content="Go" Style="{StaticResource Shared}"/>
+</Page>)WAML",
+                       bag);
+    CHECK(doc != nullptr);
+    WidgetPtr root = doc ? doc->Instantiate(&g_fakeText) : nullptr;
+    Widget* t = root ? root->FindByName("t") : nullptr;
+    CHECK(t != nullptr);
+    if (t) CHECK_NEAR(t->Get<float>(t->SlotOf("FontSize")), 27.0f, 0.01);
+    StyleRegistry::Instance().Clear();
+}
+
+TEST("style: an instantiation scope overrides a document style but not inline values") {
+    InstallText();
+    StyleScope scope;
+    DiagnosticBag bag;
+    auto overrideDoc = Compile(R"WAML(
+<Page>
+  <Style x:Key="Primary" TargetType="Button">
+    <Setter Property="FontSize" Value="33"/>
+    <Setter Property="Padding" Value="15"/>
+  </Style>
+</Page>)WAML",
+                               bag);
+    CHECK(overrideDoc != nullptr);
+    if (!overrideDoc) return;
+    for (const auto& style : *overrideDoc->styles) {
+        if (style->key == "Primary") scope.Register(style);
+    }
+
+    auto doc = Compile(R"WAML(
+<Page>
+  <Style x:Key="Primary" TargetType="Button">
+    <Setter Property="FontSize" Value="12"/>
+    <Setter Property="Padding" Value="8"/>
+  </Style>
+  <Button x:Name="t" Content="Go" Style="{StaticResource Primary}" FontSize="7"/>
+</Page>)WAML",
+                       bag);
+    CHECK(doc != nullptr);
+    WidgetPtr root = doc ? doc->Instantiate(&g_fakeText, &scope) : nullptr;
+    Widget* t = root ? root->FindByName("t") : nullptr;
+    CHECK(t != nullptr);
+    if (!t) return;
+    CHECK_NEAR(t->Get<float>(t->SlotOf("FontSize")), 7.0f, 0.01); // inline still wins
+    CHECK_NEAR(t->Get<Thickness>(t->SlotOf("Padding")).l, 15.0f, 0.01); // scope beat document
+}
+
 TEST("style: BasedOn inherits and the derived style overrides") {
     InstallText();
     DiagnosticBag bag;
@@ -3691,6 +3915,7 @@ public:
     std::shared_ptr<const Bitmap> Load(const std::string& source) override {
         ++loads;
         lastSource = source;
+        sources.push_back(source);
         if (source.empty() || source == "missing.png") return nullptr;
         auto bmp = std::make_shared<Bitmap>();
         bmp->width = 20;
@@ -3700,6 +3925,7 @@ public:
     }
     int loads = 0;
     std::string lastSource;
+    std::vector<std::string> sources;
 };
 
 // Installs a widget of `typeName` with the given attributes, laid out in a page.
@@ -4273,6 +4499,39 @@ TEST("svgimage: rasterises a loose SVG file into a bitmap") {
     CHECK(rec.Text().find("128x128") != std::string::npos);
 }
 
+TEST("svgimage: Foreground token recolours the icon to the active theme") {
+    DiagnosticBag bag;
+    Widget* svg = MakeWidget("SvgImage", "Width=\"60\" Height=\"60\" Foreground=\"TextPrimary\"", bag);
+    CHECK(svg != nullptr);
+    if (!svg) return;
+    svg->SetSlotValue(svg->SlotOf("Source"), Value::Text(Utf8ToWide(RepoAssetPath("architecture.svg"))));
+    svg->Arrange(Rect{0.0f, 0.0f, 60.0f, 60.0f});
+
+    // Paint into a raster and average the luminance of non-transparent pixels.
+    auto strokeLuma = [&](ThemeKind kind) -> double {
+        SoftwareRasterizer r(60, 60);
+        RasterPaintContext c(r);
+        svg->OnPaint(c, MakePalette(kind));
+        double sum = 0.0;
+        int count = 0;
+        for (uint32_t px : r.Pixels()) {
+            if (((px >> 24) & 0xFF) < 64) continue;
+            const double rr = (px >> 16) & 0xFF;
+            const double gg = (px >> 8) & 0xFF;
+            const double bb = px & 0xFF;
+            sum += 0.299 * rr + 0.587 * gg + 0.114 * bb;
+            ++count;
+        }
+        return count > 0 ? sum / count : 0.0;
+    };
+
+    const double light = strokeLuma(ThemeKind::Light);  // TextPrimary = #23273D (dark)
+    const double dark = strokeLuma(ThemeKind::Dark);    // TextPrimary = #F5F6FF (light)
+    CHECK(light > 0.0);
+    CHECK(dark > 0.0);
+    CHECK(dark > light + 60.0); // dark theme must render a visibly lighter icon
+}
+
 TEST("resources: ResolveAssetPath resolves loose assets and rejects missing ones") {
     const std::wstring abs = Utf8ToWide(RepoAssetPath("architecture.svg"));
     CHECK(ResolveAssetPath(abs) == abs);
@@ -4665,6 +4924,40 @@ TEST("easing: the four curves agree at the endpoints and differ in the middle") 
     CHECK(Ease(Easing::EaseOut, 0.5f) > 0.5f);
     CHECK_NEAR(Ease(Easing::EaseIn, 0.5f) + Ease(Easing::EaseOut, 0.5f), 1.0f, 1e-5);
     CHECK_NEAR(Ease(Easing::EaseInOut, 0.5f), 0.5f, 1e-5);
+}
+
+TEST("animation: spring keeps velocity across an interrupted target change") {
+    SpringSolver spring(0.0f);
+    spring.SetTarget(100.0f);
+    const float first = spring.Advance(1.0f / 60.0f);
+    CHECK(first > 0.0f && first < 100.0f);
+    CHECK(spring.Velocity() > 0.0f);
+
+    for (int i = 0; i < 240 && !spring.Settled(); ++i) spring.Advance(1.0f / 60.0f);
+    CHECK(spring.Settled());
+    CHECK_NEAR(spring.Value(), 100.0f, 0.01f);
+
+    spring.SetTarget(-40.0f);
+    const float interrupted = spring.Advance(1.0f / 60.0f);
+    CHECK(interrupted < 100.0f);
+    for (int i = 0; i < 240 && !spring.Settled(); ++i) spring.Advance(1.0f / 60.0f);
+    CHECK(spring.Settled());
+    CHECK_NEAR(spring.Value(), -40.0f, 0.01f);
+}
+
+TEST("animation: scene transition reverses from the current progress") {
+    SceneTransition transition;
+    transition.Start(0.2f);
+    CHECK(transition.Running());
+    CHECK_NEAR(transition.Advance(0.1f), 0.5f, 0.01f);
+
+    transition.Reverse();
+    CHECK_NEAR(transition.Progress(), 0.5f, 0.01f);
+    CHECK(transition.Advance(0.05f) < 0.5f);
+
+    transition.Advance(0.2f);
+    CHECK_NEAR(transition.Progress(), 0.0f, 1e-5);
+    CHECK(!transition.Running());
 }
 
 TEST("animation: a number eases to its destination and lands exactly") {
@@ -5351,6 +5644,76 @@ TEST("ime: the caret rect follows the text, so the candidate window can be place
     box->SetComposition(L"zhong");
     const CompositionCaret during = box->ImeCaret();
     CHECK(during.x > atEnd.x);
+}
+
+TEST("ime: the candidate list starts one line below the caret") {
+    CompositionCaret caret;
+    caret.x = 120.0f;
+    caret.y = 80.0f;
+    caret.lineHeight = 18.0f;
+    const Point candidate = ImeCandidatePosition(caret);
+    CHECK_NEAR(candidate.x, 120.0f, 0.01f);
+    CHECK_NEAR(candidate.y, 98.0f, 0.01f); // not 80: that covers the field
+}
+
+TEST("ime: TextBox candidates follow the caret in a scrolled page") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile(R"WAML(
+<Page><ScrollViewer x:Name="sv">
+  <StackPanel><Border Height="400"/><TextBox x:Name="t" Text="abc" FontSize="14"/></StackPanel>
+</ScrollViewer></Page>)WAML",
+                       bag);
+    CHECK(doc != nullptr);
+    CHECK_EQ(bag.ErrorCount(), size_t(0));
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{400, 160});
+    auto* sv = dynamic_cast<ScrollViewer*>(root->FindByName("sv"));
+    auto* box = dynamic_cast<TextBox*>(root->FindByName("t"));
+    CHECK(sv != nullptr && box != nullptr);
+    if (!sv || !box) return;
+    CHECK(sv->MaxScroll() > 200.0f);
+    sv->ScrollTo(sv->MaxScroll());
+
+    box->SetCaretToEnd();
+    const CompositionCaret caret = box->ImeCaret();
+    // bounds_.y is still ~400; the visible field is near the bottom of the 160px viewport.
+    CHECK(caret.y > 0.0f);
+    CHECK(caret.y < 160.0f);
+    const Thickness pad = box->Get<Thickness>(box->SlotOf("Padding"));
+    const Point expected = box->ToWindow(Point{box->Bounds().x, box->Bounds().y + pad.t});
+    CHECK_NEAR(caret.y, expected.y, 1.0f);
+}
+
+TEST("ime: AutoSuggestBox candidates follow the field in a scrolled page") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile(R"WAML(
+<Page><ScrollViewer x:Name="sv">
+  <StackPanel><Border Height="400"/>
+    <AutoSuggestBox x:Name="a" Text="lon" Items="London" FontSize="14"/>
+  </StackPanel>
+</ScrollViewer></Page>)WAML",
+                       bag);
+    CHECK(doc != nullptr);
+    CHECK_EQ(bag.ErrorCount(), size_t(0));
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{400, 160});
+    auto* sv = dynamic_cast<ScrollViewer*>(root->FindByName("sv"));
+    auto* box = dynamic_cast<AutoSuggestBox*>(root->FindByName("a"));
+    CHECK(sv != nullptr && box != nullptr);
+    if (!sv || !box) return;
+    CHECK(sv->MaxScroll() > 200.0f);
+    sv->ScrollTo(sv->MaxScroll());
+
+    const CompositionCaret caret = box->ImeCaret();
+    CHECK(caret.y > 0.0f);
+    CHECK(caret.y < 160.0f);
+    const Thickness pad = box->Get<Thickness>(box->SlotOf("Padding"));
+    const Point expected = box->ToWindow(Point{box->Bounds().x, box->Bounds().y + pad.t});
+    CHECK_NEAR(caret.y, expected.y, 1.0f);
 }
 
 TEST("ime: a control that takes no text reports a harmless caret") {
@@ -6169,6 +6532,23 @@ TEST("tabview: switching tabs changes which content is laid out") {
     const Rect t1 = f.tabs->TabBounds(1);
     CHECK(t0.w > 0);
     CHECK(t1.x >= t0.x + t0.w);
+}
+
+TEST("tabview: Ctrl+Tab and Ctrl+Shift+Tab cycle tabs") {
+    TabFixture f(3);
+    CHECK(f.tabs != nullptr);
+    if (!f.tabs) return;
+    f.tabs->SetSelectedIndex(0);
+
+    CHECK(f.tabs->OnKeyDown(KeyTab, ModCtrl));
+    CHECK(f.tabs->SelectedIndex() == 1);
+    CHECK(f.tabs->OnKeyDown(KeyTab, ModCtrl));
+    CHECK(f.tabs->SelectedIndex() == 2);
+    CHECK(f.tabs->OnKeyDown(KeyTab, ModCtrl)); // wraps
+    CHECK(f.tabs->SelectedIndex() == 0);
+    CHECK(f.tabs->OnKeyDown(KeyTab, ModCtrl | ModShift)); // wraps backwards
+    CHECK(f.tabs->SelectedIndex() == 2);
+    CHECK(!f.tabs->OnKeyDown(KeyTab, 0)); // plain Tab still belongs to focus navigation
 }
 
 TEST("tabview: clicking a tab selects it, clicking close does not") {
@@ -7250,6 +7630,77 @@ TEST("wheel: WheelTarget forwards panel chrome input to the visible list") {
     CHECK(outline->ScrollOffset() > 0.0f);
 }
 
+TEST("outline: selecting still works after tab visibility collapse and restore") {
+    // Regression: the side pane switches the outline and the annotation list by
+    // toggling each pane's Visibility. Collapsing the outline to visit annotations
+    // and showing it again must not leave it unclickable.
+    DiagnosticBag bag;
+    auto doc = CompileWaml(
+        "<Page><Grid RowDefinitions=\"Auto,*\">"
+        "<Button x:Name=\"Toggle\" Content=\"Toggle\"/>"
+        "<OutlineView x:Name=\"Outline\" Grid.Row=\"1\" ItemHeight=\"24\" "
+        "Visibility=\"{Binding TocActive, Converter=BoolToVisibility}\"/>"
+        "<ScrollViewer x:Name=\"Annotations\" Grid.Row=\"1\" "
+        "Visibility=\"{Binding TocActive, Converter=BoolToVisibilityInverted}\"/>"
+        "</Grid></Page>",
+        ParseOptions{"outline_tab.waml"}, bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    class TabVm final : public ObservableObject {
+    public:
+        TabVm() { Make("TocActive", TocActive); }
+        ObservableProperty<bool> TocActive{"TocActive", true};
+    };
+    auto vm = std::make_shared<TabVm>();
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->SetDataContext(std::static_pointer_cast<RefObject>(vm));
+    root->ForceLayout(Size{240, 160});
+    auto* outline = dynamic_cast<OutlineView*>(root->FindByName("Outline"));
+    CHECK(outline != nullptr);
+    if (!outline) return;
+    std::vector<OutlineEntry> entries;
+    for (int i = 0; i < 6; ++i) entries.push_back({L"Heading", 0, static_cast<size_t>(10 + i)});
+    outline->SetEntries(std::move(entries));
+    root->ForceLayout(Size{240, 160});
+
+    size_t jumped = static_cast<size_t>(-1);
+    outline->OnJump = [&jumped](size_t line) { jumped = line; };
+    const Point hit{outline->Bounds().x + 12.0f, outline->Bounds().y + 6.0f};
+    Widget* firstHit = root->HitTest(hit);
+    CHECK(firstHit == outline);
+    if (firstHit) {
+        firstHit->OnPointerDown(firstHit->ToLocal(hit));
+        firstHit->OnPointerUp(firstHit->ToLocal(hit));
+    }
+    CHECK_EQ(outline->SelectedIndex(), 0);
+    CHECK_EQ(jumped, size_t(10));
+
+    // Switch to annotations: outline collapses out of layout.
+    vm->TocActive.Set(false);
+    root->ForceLayout(Size{240, 160});
+    CHECK(outline->Get<int>(outline->SlotOf("Visibility")) == 1);
+    // Switch back to the directory: outline returns to its row and must select.
+    vm->TocActive.Set(true);
+    root->ForceLayout(Size{240, 160});
+    CHECK(outline->Get<int>(outline->SlotOf("Visibility")) == 0);
+    auto* ann = dynamic_cast<ScrollViewer*>(root->FindByName("Annotations"));
+    CHECK(ann != nullptr);
+    if (ann) CHECK_EQ(ann->Get<int>(ann->SlotOf("Visibility")), 1); // collapsed
+
+    jumped = static_cast<size_t>(-1);
+    outline->SetSelectedIndex(-1);
+    // Go through the real hit-test path a window click takes, not the widget
+    // method directly: a restored pane that kept stale/zero bounds loses here.
+    Widget* hitWidget = root->HitTest(hit);
+    CHECK(hitWidget == outline);
+    if (hitWidget) {
+        hitWidget->OnPointerDown(hitWidget->ToLocal(hit));
+        hitWidget->OnPointerUp(hitWidget->ToLocal(hit));
+    }
+    CHECK_EQ(outline->SelectedIndex(), 0);
+    CHECK_EQ(jumped, size_t(10));
+}
+
 TEST("navigation panes: ShowScrollBar=false hides the track and thumb") {
     auto paintOps = [](Widget& pane) {
         RecordingPaintContext rec;
@@ -8089,6 +8540,322 @@ TEST("tree: Padding insets the viewport without changing rows") {
     CHECK_EQ(pad.t, 4.0f);
     root->ForceLayout(Size{200, 200});
     CHECK_EQ(tree->Rows().size(), size_t(1));
+}
+
+TEST("treedatagrid: flattened rows render a header and extra cells") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile(R"WAML(
+<TreeDataGrid ItemsSource="{Binding Nodes}" ColumnCount="3" ItemHeight="24" Height="120"/>)WAML",
+                       bag);
+    CHECK(doc != nullptr);
+    CHECK_EQ(bag.ErrorCount(), size_t(0));
+    if (!doc) return;
+
+    struct GridVm final : ObservableObject {
+        GridVm() {
+            Make("Nodes", Nodes);
+            auto rootNode = std::make_shared<TreeNode>(L"Root");
+            rootNode->SetCell(1, L"12");
+            rootNode->SetCell(2, L"Active");
+            rootNode->Add(std::make_shared<TreeNode>(L"Child"));
+            rootNode->SetTreeExpanded(true);
+            auto nodes = std::make_shared<ObservableList<TreeNode>>();
+            nodes->Add(rootNode);
+            Nodes.Set(std::static_pointer_cast<RefObject>(nodes));
+        }
+        ObservableProperty<RefPtr> Nodes{"Nodes"};
+    };
+    auto vm = std::make_shared<GridVm>();
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->SetDataContext(std::static_pointer_cast<RefObject>(vm));
+    root->ForceLayout(Size{500, 300});
+    auto* grid = dynamic_cast<TreeDataGrid*>(root.get());
+    CHECK(grid != nullptr);
+    if (!grid) return;
+    CHECK_EQ(grid->Rows().size(), size_t(2));
+
+    RecordingPaintContext paint;
+    root->PaintTree(paint, MakePalette(ThemeKind::Light));
+    const std::string text = paint.Text();
+    CHECK(text.find("Column 1") != std::string::npos);
+    CHECK(text.find("Column 3") != std::string::npos);
+    CHECK(text.find("Root") != std::string::npos);
+    CHECK(text.find("Child") != std::string::npos);
+    CHECK(text.find("Active") != std::string::npos);
+
+    // The header consumes the first row height; pointer hit testing must account
+    // for it or a click on the first row would hit the header instead.
+    const Rect bounds = grid->Bounds();
+    grid->OnPointerDown(Point{bounds.x + 120.0f, bounds.y + 24.0f + 12.0f});
+    CHECK_EQ(grid->SelectedRow(), size_t(0));
+}
+
+TEST("tree: checkboxes cycle tri-state without changing single selection") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile(R"WAML(
+<TreeView ItemsSource="{Binding Nodes}" ShowCheckBoxes="true" ItemHeight="24"
+          Indent="12" Height="120" SelectedItem="{Binding Selected, Mode=TwoWay}"/>)WAML",
+                       bag);
+    CHECK(doc != nullptr);
+    CHECK_EQ(bag.ErrorCount(), size_t(0));
+    if (!doc) return;
+
+    struct CheckTreeVm final : ObservableObject {
+        CheckTreeVm() {
+            Make("Nodes", Nodes);
+            Make("Selected", Selected);
+            auto parent = std::make_shared<TreeNode>(L"Parent");
+            first = std::make_shared<TreeNode>(L"First");
+            second = std::make_shared<TreeNode>(L"Second");
+            parent->Add(first);
+            parent->Add(second);
+            parent->SetTreeExpanded(true);
+            auto nodes = std::make_shared<ObservableList<TreeNode>>();
+            nodes->Add(parent);
+            nodes->Add(std::make_shared<TreeNode>(L"Other"));
+            Nodes.Set(std::static_pointer_cast<RefObject>(nodes));
+        }
+        ObservableProperty<RefPtr> Nodes{"Nodes"};
+        ObservableProperty<RefPtr> Selected{"Selected"};
+        std::shared_ptr<TreeNode> first;
+        std::shared_ptr<TreeNode> second;
+    };
+    auto vm = std::make_shared<CheckTreeVm>();
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->SetDataContext(std::static_pointer_cast<RefObject>(vm));
+    root->ForceLayout(Size{400, 300});
+    auto* tree = dynamic_cast<TreeView*>(root.get());
+    CHECK(tree != nullptr);
+    if (!tree) return;
+    CHECK_EQ(tree->Rows().size(), size_t(4)); // parent + two children + Other
+
+    RecordingPaintContext paint;
+    root->PaintTree(paint, MakePalette(ThemeKind::Light));
+    CHECK(paint.Text().find("stroke ") != std::string::npos);
+
+    const Rect view = tree->Bounds();
+    const float checkX = view.x + 12.0f + 28.0f; // child depth 1
+    const float rowY = view.y + 36.0f;           // row 1 center
+    tree->OnPointerDown(Point{checkX + 6.0f, rowY});
+    CHECK_EQ(vm->first->CheckState.Get(), 1);
+    CHECK_EQ(std::dynamic_pointer_cast<TreeNode>(tree->Rows()[0].item)->CheckState.Get(), 2);
+    CHECK(vm->Selected.Get() == nullptr); // checking is not selection
+
+    tree->OnPointerDown(Point{checkX + 6.0f, rowY});
+    CHECK_EQ(vm->first->CheckState.Get(), 2);
+    tree->OnPointerDown(Point{checkX + 6.0f, rowY});
+    CHECK_EQ(vm->first->CheckState.Get(), 0);
+    CHECK_EQ(std::dynamic_pointer_cast<TreeNode>(tree->Rows()[0].item)->CheckState.Get(), 0);
+
+    tree->OnPointerDown(Point{view.x + 120.0f, rowY});
+    CHECK_EQ(tree->SelectedRow(), size_t(1));
+    tree->OnKeyDown(KeySpace);
+    CHECK_EQ(vm->first->CheckState.Get(), 1);
+}
+
+TEST("treedatagrid: clicking a header sorts that column and records the mode") {
+    InstallText();
+    DiagnosticBag bag;
+    auto doc = Compile(R"WAML(
+<TreeDataGrid ItemsSource="{Binding Nodes}" ColumnCount="3" ItemHeight="24" Height="120"/>)WAML",
+                       bag);
+    CHECK(doc != nullptr);
+    CHECK_EQ(bag.ErrorCount(), size_t(0));
+    if (!doc) return;
+
+    struct SortGridVm final : ObservableObject {
+        SortGridVm() {
+            Make("Nodes", Nodes);
+            auto nodes = std::make_shared<ObservableList<TreeNode>>();
+            for (const wchar_t* title : {L"Beta", L"Alpha", L"Charlie"}) {
+                auto node = std::make_shared<TreeNode>(title);
+                node->SetCell(1, title);
+                nodes->Add(node);
+            }
+            Nodes.Set(std::static_pointer_cast<RefObject>(nodes));
+        }
+        ObservableProperty<RefPtr> Nodes{"Nodes"};
+    };
+    auto vm = std::make_shared<SortGridVm>();
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->SetDataContext(std::static_pointer_cast<RefObject>(vm));
+    root->ForceLayout(Size{600, 300});
+    auto* grid = dynamic_cast<TreeDataGrid*>(root.get());
+    CHECK(grid != nullptr);
+    if (!grid) return;
+
+    auto titleAt = [grid](size_t row) {
+        return std::dynamic_pointer_cast<TreeNode>(grid->Rows()[row].item)->Title.Get();
+    };
+    CHECK(titleAt(0) == L"Beta");
+    CHECK(titleAt(1) == L"Alpha");
+
+    const Rect bounds = grid->Bounds();
+    const float colW = bounds.w / 3.0f;
+    grid->OnPointerDown(Point{bounds.x + colW * 1.5f, bounds.y + 12.0f});
+    CHECK_EQ(grid->Get<float>(grid->SlotOf("SortColumn")), 1.0f);
+    CHECK(grid->Get<bool>(grid->SlotOf("SortAscending")));
+    CHECK_EQ(grid->Rows().size(), size_t(3));
+    CHECK(titleAt(0) == L"Alpha");
+    CHECK(titleAt(1) == L"Beta");
+    CHECK(titleAt(2) == L"Charlie");
+
+    RecordingPaintContext paint;
+    root->PaintTree(paint, MakePalette(ThemeKind::Light));
+    CHECK(paint.Text().find("Column 2  ^") != std::string::npos);
+
+    grid->OnPointerDown(Point{bounds.x + colW * 1.5f, bounds.y + 12.0f});
+    CHECK(!grid->Get<bool>(grid->SlotOf("SortAscending")));
+    CHECK(titleAt(0) == L"Charlie");
+    CHECK(titleAt(1) == L"Beta");
+    CHECK(titleAt(2) == L"Alpha");
+}
+
+TEST("tree: node icons load per node without shifting chevron or checkbox hit zones") {
+    InstallText();
+    FakeImageService fake;
+    DiagnosticBag bag;
+    auto doc = Compile(R"WAML(
+<TreeView ItemsSource="{Binding Nodes}" ShowCheckBoxes="true" ItemHeight="24"
+          Indent="12" Height="120" SelectedItem="{Binding Selected, Mode=TwoWay}"/>)WAML",
+                       bag);
+    CHECK(doc != nullptr);
+    CHECK_EQ(bag.ErrorCount(), size_t(0));
+    if (!doc) return;
+
+    struct IconTreeVm final : ObservableObject {
+        IconTreeVm() {
+            Make("Nodes", Nodes);
+            Make("Selected", Selected);
+            auto parent = std::make_shared<TreeNode>(L"Parent");
+            parent->IconKey.Set(L"folder.png");
+            first = std::make_shared<TreeNode>(L"Child");
+            first->IconKey.Set(L"doc.png");
+            parent->Add(first);
+            parent->SetTreeExpanded(true);
+            auto nodes = std::make_shared<ObservableList<TreeNode>>();
+            nodes->Add(parent);
+            Nodes.Set(std::static_pointer_cast<RefObject>(nodes));
+        }
+        ObservableProperty<RefPtr> Nodes{"Nodes"};
+        ObservableProperty<RefPtr> Selected{"Selected"};
+        std::shared_ptr<TreeNode> first;
+    };
+    auto vm = std::make_shared<IconTreeVm>();
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->SetDataContext(std::static_pointer_cast<RefObject>(vm));
+    root->ForceLayout(Size{400, 300});
+    auto* tree = dynamic_cast<TreeView*>(root.get());
+    CHECK(tree != nullptr);
+    if (!tree) return;
+    CHECK_EQ(tree->Rows().size(), size_t(2));
+
+    SetImageService(&fake);
+    RecordingPaintContext paint;
+    root->PaintTree(paint, MakePalette(ThemeKind::Light));
+    const int firstLoads = fake.loads;
+    RecordingPaintContext repaint;
+    root->PaintTree(repaint, MakePalette(ThemeKind::Light));
+    SetImageService(nullptr);
+    CHECK(paint.Text().find("bitmap ") != std::string::npos);
+    CHECK(paint.Text().find("20x10") != std::string::npos); // fake decoder's dimensions
+    CHECK_EQ(firstLoads, 2);
+    CHECK_EQ(fake.loads, firstLoads); // one decode per path, not one per frame
+    const auto hasSource = [&fake](const char* source) {
+        return std::find(fake.sources.begin(), fake.sources.end(), source) != fake.sources.end();
+    };
+    CHECK(hasSource("folder.png"));
+    CHECK(hasSource("doc.png"));
+
+    // Icons occupy the old text position; the checkbox still lives at the old x.
+    const Rect view = tree->Bounds();
+    const float checkX = view.x + 12.0f + 28.0f; // child depth 1
+    tree->OnPointerDown(Point{checkX + 6.0f, view.y + 36.0f});
+    CHECK_EQ(vm->first->CheckState.Get(), 1);
+    CHECK(vm->Selected.Get() == nullptr); // checking never selects
+
+    tree->OnPointerDown(Point{view.x + 8.0f, view.y + 12.0f});
+    root->ForceLayout(Size{400, 300});
+    CHECK_EQ(tree->Rows().size(), size_t(1));
+    CHECK(vm->Selected.Get() == nullptr);
+}
+
+TEST("tree: IconKey supplies a fallback when the node has no icon") {
+    InstallText();
+    FakeImageService fake;
+    DiagnosticBag bag;
+    auto doc = Compile(R"WAML(
+<TreeView ItemsSource="{Binding Nodes}" IconKey="fallback.png" ItemHeight="24" Height="120"/>)WAML",
+                       bag);
+    CHECK(doc != nullptr);
+    CHECK_EQ(bag.ErrorCount(), size_t(0));
+    if (!doc) return;
+
+    struct FallbackVm final : ObservableObject {
+        FallbackVm() {
+            Make("Nodes", Nodes);
+            auto nodes = std::make_shared<ObservableList<TreeNode>>();
+            nodes->Add(std::make_shared<TreeNode>(L"Plain"));
+            Nodes.Set(std::static_pointer_cast<RefObject>(nodes));
+        }
+        ObservableProperty<RefPtr> Nodes{"Nodes"};
+    };
+    auto vm = std::make_shared<FallbackVm>();
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->SetDataContext(std::static_pointer_cast<RefObject>(vm));
+    root->ForceLayout(Size{400, 200});
+
+    SetImageService(&fake);
+    RecordingPaintContext paint;
+    root->PaintTree(paint, MakePalette(ThemeKind::Light));
+    SetImageService(nullptr);
+    CHECK_EQ(fake.loads, 1);
+    CHECK(fake.lastSource == "fallback.png");
+    CHECK(paint.Text().find("bitmap ") != std::string::npos);
+}
+
+TEST("treedatagrid: node icons render in the first column") {
+    InstallText();
+    FakeImageService fake;
+    DiagnosticBag bag;
+    auto doc = Compile(R"WAML(
+<TreeDataGrid ItemsSource="{Binding Nodes}" ColumnCount="2" IconKey="grid-default.png"
+              ItemHeight="24" Height="120"/>)WAML",
+                       bag);
+    CHECK(doc != nullptr);
+    CHECK_EQ(bag.ErrorCount(), size_t(0));
+    if (!doc) return;
+
+    struct GridIconVm final : ObservableObject {
+        GridIconVm() {
+            Make("Nodes", Nodes);
+            auto node = std::make_shared<TreeNode>(L"Reported");
+            node->IconKey.Set(L"grid.png");
+            node->SetCell(1, L"42");
+            auto nodes = std::make_shared<ObservableList<TreeNode>>();
+            nodes->Add(node);
+            Nodes.Set(std::static_pointer_cast<RefObject>(nodes));
+        }
+        ObservableProperty<RefPtr> Nodes{"Nodes"};
+    };
+    auto vm = std::make_shared<GridIconVm>();
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->SetDataContext(std::static_pointer_cast<RefObject>(vm));
+    root->ForceLayout(Size{400, 200});
+    auto* grid = dynamic_cast<TreeDataGrid*>(root.get());
+    CHECK(grid != nullptr);
+    if (!grid) return;
+
+    SetImageService(&fake);
+    RecordingPaintContext paint;
+    root->PaintTree(paint, MakePalette(ThemeKind::Light));
+    SetImageService(nullptr);
+    CHECK_EQ(fake.loads, 1);
+    CHECK(fake.lastSource == "grid.png"); // node icon overrides the control fallback
+    CHECK(paint.Text().find("bitmap ") != std::string::npos);
+    CHECK(paint.Text().find("42") != std::string::npos);
 }
 
 // ===========================================================================

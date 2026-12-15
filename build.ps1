@@ -193,8 +193,8 @@ function Get-VersionPart {
 }
 
 $VersionMajor = Get-VersionPart 'MAJOR' '0'
-$VersionMinor = Get-VersionPart 'MINOR' '22'
-$VersionPatch = Get-VersionPart 'PATCH' '1'
+$VersionMinor = Get-VersionPart 'MINOR' '23'
+$VersionPatch = Get-VersionPart 'PATCH' '0'
 $VersionBuild = Get-VersionPart 'BUILD' '0'
 $VersionString = "$VersionMajor.$VersionMinor.$VersionPatch.$VersionBuild"
 
@@ -291,6 +291,10 @@ $RenderSources = @(
 $Libs = @(
     'd2d1.lib', 'dwrite.lib', 'comctl32.lib', 'ole32.lib', 'user32.lib',
     'gdi32.lib', 'shell32.lib', 'version.lib', 'advapi32.lib', 'uuid.lib', 'ole32.lib',
+    # VARIANT/BSTR/SAFEARRAY used by the UIA provider.
+    'oleaut32.lib',
+    # Win32 UI Automation provider (WM_GETOBJECT).
+    'uiautomationcore.lib',
     # DwmSetWindowAttribute: the corner preference for a borderless window.
     'dwmapi.lib'
 )

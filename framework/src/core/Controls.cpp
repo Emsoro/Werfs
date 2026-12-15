@@ -631,6 +631,10 @@ void ScrollViewer::ScrollTo(float offset) {
 }
 
 Widget* ScrollViewer::HitTest(const Point& p) {
+    // Honour Collapsed like the base Widget does: a hidden scroller must not
+    // claim clicks over a sibling that shares its row (e.g. a tabbed pane that
+    // switches between an outline and an annotation list).
+    if (!IsVisible()) return nullptr;
     const Thickness margin = Get<Thickness>(SlotOf("Margin"));
     const Rect viewport{bounds_.x + margin.l, bounds_.y + margin.t,
                         std::max(0.0f, bounds_.w - margin.H()),
@@ -1899,6 +1903,12 @@ CompositionCaret TextBox::ImeCaret() const {
     const Point cp = CaretPosition();
     caret.x += cp.x;
     caret.y += cp.y;
+    // bounds_ is unscrolled layout space. A TextBox inside the basic page's
+    // ScrollViewer is painted offset_ pixels higher, so the IME has to receive
+    // the WINDOW position; feeding it bounds_ left candidates far above the box.
+    const Point window = ToWindow(Point{caret.x, caret.y});
+    caret.x = window.x;
+    caret.y = window.y;
     return caret;
 }
 
@@ -3734,11 +3744,73 @@ void VariableList::ScrollIntoView(int index) {
 TreeNode::TreeNode(std::wstring title) {
     Title.Set(std::move(title));
     Make("Title", Title);
+    Make("IconKey", IconKey);
     Make("IsExpanded", IsExpanded);
+    Make("CheckState", CheckState);
 }
+
+namespace {
+
+// A parent is indeterminate when its children disagree. CheckState is model
+// state, so this runs after a toggle rather than inside the painter.
+void RefreshTreeNodeChecks(const std::shared_ptr<TreeNode>& node) {
+    if (!node) return;
+    const auto& children = node->Nodes();
+    if (children.empty()) return;
+    int checked = 0;
+    int indeterminate = 0;
+    for (const auto& child : children) {
+        RefreshTreeNodeChecks(child);
+        const int state = child->CheckState.Get();
+        if (state == 1) ++checked;
+        else if (state == 2) ++indeterminate;
+    }
+    int next = 0;
+    if (indeterminate > 0 || (checked > 0 && checked < static_cast<int>(children.size())))
+        next = 2;
+    else if (checked == static_cast<int>(children.size()))
+        next = 1;
+    if (node->CheckState.Get() != next) node->CheckState.Set(next);
+}
+
+float TreeCheckX(const Rect& view, float indent, int depth) {
+    return view.x + indent * static_cast<float>(depth) + 28.0f;
+}
+
+void PaintTreeCheckBox(PaintCtx& ctx, const Rect& box, int state, const Color& stroke,
+                       const Color& accent) {
+    ctx.StrokeRect(box, stroke, 1.0f, 2.0f);
+    if (state == 1) {
+        ctx.DrawLine(Point{box.x + 3.0f, box.y + 6.0f},
+                     Point{box.x + 5.0f, box.y + 9.0f}, accent, 1.5f);
+        ctx.DrawLine(Point{box.x + 5.0f, box.y + 9.0f},
+                     Point{box.x + 10.0f, box.y + 2.0f}, accent, 1.5f);
+    } else if (state == 2) {
+        ctx.DrawLine(Point{box.x + 3.0f, box.y + 6.0f},
+                     Point{box.x + 9.0f, box.y + 6.0f}, accent, 1.5f);
+    }
+}
+
+} // namespace
 
 void TreeNode::Add(std::shared_ptr<TreeNode> child) {
     if (child) children_.push_back(std::move(child));
+}
+
+void TreeNode::SetCell(size_t column, std::wstring text) {
+    if (column == 0) {
+        Title.Set(std::move(text));
+        return;
+    }
+    const size_t index = column - 1;
+    if (index >= cells_.size()) cells_.resize(index + 1);
+    cells_[index] = std::move(text);
+}
+
+std::wstring TreeNode::TreeCell(size_t column) const {
+    if (column == 0) return Title.Get();
+    const size_t index = column - 1;
+    return index < cells_.size() ? cells_[index] : std::wstring{};
 }
 
 std::vector<std::shared_ptr<ITreeItem>> TreeNode::TreeChildren() const {
@@ -3753,6 +3825,8 @@ TreeView::TreeView() {
     slotItems_ = SlotOf("ItemsSource");
     slotSelected_ = SlotOf("SelectedItem");
     slotOffset_ = SlotOf("ScrollOffset");
+    slotIconKey_ = SlotOf("IconKey");
+    slotCheckBoxes_ = SlotOf("ShowCheckBoxes");
 }
 
 TreeView::~TreeView() { UnsubscribeSource(); }
@@ -3789,7 +3863,12 @@ void TreeView::OnSlotChanged(int slot, const Value& value) {
         ScrollTo(static_cast<float>(value.num));
         return;
     }
-    if (slot == SlotOf("ItemHeight") || slot == SlotOf("Indent")) {
+    if (slot == slotIconKey_) {
+        iconCache_.clear(); // the default may be re-bound to a different path
+        Invalidate(AffectsRender);
+    }
+    if (slot == slotCheckBoxes_ ||
+        slot == SlotOf("ItemHeight") || slot == SlotOf("Indent")) {
         Invalidate(AffectsMeasure | AffectsRender);
     }
 }
@@ -3801,6 +3880,7 @@ void TreeView::Flatten(const RefPtr& ref, int depth, size_t parent) {
     auto* item = dynamic_cast<ITreeItem*>(ref.get());
     if (!item) return;
     auto children = item->TreeChildren();
+    SortChildren(children);
     const size_t index = rows_.size();
     rows_.push_back(Row{ref, depth, parent, !children.empty()});
     if (!item->TreeExpanded()) return;
@@ -3813,7 +3893,17 @@ void TreeView::Flatten(const RefPtr& ref, int depth, size_t parent) {
 void TreeView::Rebuild() {
     rows_.clear();
     modelCount_ = list_ ? list_->Count() : 0;
-    for (size_t i = 0; i < modelCount_; ++i) Flatten(list_->ItemAt(i), 0, size_t(-1));
+    std::vector<std::shared_ptr<ITreeItem>> roots;
+    roots.reserve(modelCount_);
+    for (size_t i = 0; i < modelCount_; ++i) {
+        if (auto* item = dynamic_cast<ITreeItem*>(list_->ItemAt(i).get()))
+            roots.push_back(std::dynamic_pointer_cast<ITreeItem>(list_->ItemAt(i)));
+    }
+    SortChildren(roots); // TreeDataGrid may reorder top-level rows too
+    for (const auto& item : roots) {
+        if (RefPtr ref = std::dynamic_pointer_cast<RefObject>(item))
+            Flatten(ref, 0, size_t(-1));
+    }
 
     // A collapsed branch takes its selection off screen, but does not change
     // WHAT is selected: the selection comes back when the branch is reopened.
@@ -3837,6 +3927,26 @@ void TreeView::ClampScroll() {
     const float contentH = itemHeight_ * static_cast<float>(rows_.size());
     maxScroll_ = std::max(0.0f, contentH - viewportH_);
     offset_ = std::clamp(offset_, 0.0f, maxScroll_);
+}
+
+std::wstring TreeView::IconKeyFor(const RefPtr& item) const {
+    auto* treeItem = dynamic_cast<ITreeItem*>(item.get());
+    if (!treeItem) return {};
+    // A node's own icon wins; the tree-level IconKey is the fallback for models
+    // whose nodes do not carry one.
+    const std::wstring own = treeItem->TreeIconKey();
+    return !own.empty() ? own
+                        : (slotIconKey_ >= 0 ? Get<std::wstring>(slotIconKey_) : std::wstring{});
+}
+
+const Bitmap* TreeView::IconBitmap(const std::wstring& key) {
+    if (key.empty()) return nullptr;
+    const std::string narrow = WideToUtf8(key);
+    if (const auto it = iconCache_.find(narrow); it != iconCache_.end()) return it->second.get();
+    IImageService* service = ImageService();
+    if (!service) return nullptr; // a service installed later can still decode this path
+    auto bitmap = service->Load(narrow);
+    return iconCache_.emplace(narrow, std::move(bitmap)).first->second.get();
 }
 
 Rect TreeView::ViewportRect() const {
@@ -3975,6 +4085,7 @@ void TreeView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     const Color accent = palette.colors[static_cast<int>(Token::Accent)];
     const float fontSize = std::max(1.0f, Get<float>(SlotOf("FontSize")));
     const int weight = Get<int>(SlotOf("FontWeight"));
+    const bool showChecks = slotCheckBoxes_ >= 0 && Get<bool>(slotCheckBoxes_);
 
     for (size_t i = 0; i < rows_.size(); ++i) {
         const float y = view.y + itemHeight_ * static_cast<float>(i) - offset_;
@@ -3998,9 +4109,26 @@ void TreeView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
                 ctx.DrawLine(Point{cx + 2.0f, cy}, Point{cx - 2.0f, cy + 3.0f}, muted);
             }
         }
-        const float textX = x + 20.0f;
+        float textX = x + 20.0f;
+        if (showChecks) {
+            if (auto* check = dynamic_cast<ITreeCheckItem*>(rows_[i].item.get())) {
+                const float checkX = TreeCheckX(view, indent_, rows_[i].depth);
+                PaintTreeCheckBox(ctx,
+                                  Rect{checkX, y + itemHeight_ * 0.5f - 6.0f, 12.0f, 12.0f},
+                                  check->TreeCheckState(), muted, accent);
+                textX = checkX + 16.0f;
+            }
+        }
         auto* item = dynamic_cast<ITreeItem*>(rows_[i].item.get());
         if (!item) continue;
+        // The icon occupies the old text origin; the chevron and checkbox geometry
+        // above (and therefore their hit zones) are deliberately untouched.
+        if (const Bitmap* icon = IconBitmap(IconKeyFor(rows_[i].item)); icon && icon->Valid()) {
+            constexpr float kIconSize = 16.0f;
+            ctx.DrawBitmap(icon,
+                           Rect{textX, y + (itemHeight_ - kIconSize) * 0.5f, kIconSize, kIconSize});
+            textX += kIconSize + 4.0f;
+        }
         ctx.DrawText(item->TreeTitle(),
                      Rect{textX, y, std::max(0.0f, view.x + view.w - textX), itemHeight_},
                      textColor, fontSize, weight, TextAlign::Left);
@@ -4010,7 +4138,8 @@ void TreeView::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
 
 bool TreeView::ToggleAt(const Point& local) {
     const Rect view = ViewportRect();
-    const float relY = local.y - view.y;
+    // Painted rows are shifted by -offset_, so hit testing must add it back.
+    const float relY = local.y - view.y + offset_;
     if (relY < 0) return false;
     const size_t row = static_cast<size_t>(relY / itemHeight_);
     if (row >= rows_.size() || !rows_[row].expandable) return false;
@@ -4022,10 +4151,32 @@ bool TreeView::ToggleAt(const Point& local) {
     Rebuild();
     return true;
 }
+
+bool TreeView::ToggleCheckAt(const Point& local) {
+    if (slotCheckBoxes_ < 0 || !Get<bool>(slotCheckBoxes_)) return false;
+    const Rect view = ViewportRect();
+    const float relY = local.y - view.y + offset_;
+    if (relY < 0) return false;
+    const size_t row = static_cast<size_t>(relY / itemHeight_);
+    if (row >= rows_.size()) return false;
+    auto* check = dynamic_cast<ITreeCheckItem*>(rows_[row].item.get());
+    if (!check) return false;
+    const float checkX = TreeCheckX(view, indent_, rows_[row].depth);
+    if (local.x < checkX - 8.0f || local.x > checkX + 20.0f) return false;
+    check->SetTreeCheckState((check->TreeCheckState() + 1) % 3);
+    if (list_) {
+        for (size_t i = 0; i < modelCount_; ++i)
+            RefreshTreeNodeChecks(std::dynamic_pointer_cast<TreeNode>(list_->ItemAt(i)));
+    }
+    Invalidate(AffectsRender);
+    return true;
+}
+
 void TreeView::OnPointerDown(const Point& local) {
+    if (ToggleCheckAt(local)) return;
     if (ToggleAt(local)) return;
     const Rect view = ViewportRect();
-    const float relY = local.y - view.y;
+    const float relY = local.y - view.y + offset_;
     if (relY < 0 || relY >= itemHeight_ * static_cast<float>(rows_.size())) return;
     SelectRow(static_cast<size_t>(relY / itemHeight_));
 }
@@ -4074,9 +4225,215 @@ bool TreeView::OnKeyDown(int vk) {
         }
         return true;
     }
+    case KeySpace: {
+        if (slotCheckBoxes_ >= 0 && Get<bool>(slotCheckBoxes_) &&
+            selectedRow_ < rows_.size()) {
+            const Rect view = ViewportRect();
+            const Point p{TreeCheckX(view, indent_, rows_[selectedRow_].depth) + 6.0f,
+                          view.y + itemHeight_ * (static_cast<float>(selectedRow_) + 0.5f) -
+                              offset_};
+            if (ToggleCheckAt(p)) return true;
+        }
+        return Widget::OnKeyDown(vk);
+    }
     default:
         return Widget::OnKeyDown(vk);
     }
+}
+
+// ---------------------------------------------------------------------------
+// TreeDataGrid
+//
+// The tree owns the model and the viewport; this subclass only adds a header
+// and draws several text columns per flattened row. No second selection state,
+// no second scroll offset, no second expansion cache.
+// ---------------------------------------------------------------------------
+TreeDataGrid::TreeDataGrid() {
+    BindType(TypeRegistry::Instance().Find("wui/TreeDataGrid"));
+    const int slot = SlotOf("ColumnCount");
+    if (slot >= 0) SetSlotValue(slot, Value::Number(1));
+    slotCheckBoxes_ = SlotOf("ShowCheckBoxes");
+    slotSortColumn_ = SlotOf("SortColumn");
+    slotSortAscending_ = SlotOf("SortAscending");
+    if (slotSortColumn_ >= 0) sortColumn_ = static_cast<int>(Get<float>(slotSortColumn_));
+    if (slotSortAscending_ >= 0) sortAscending_ = Get<bool>(slotSortAscending_);
+}
+
+float TreeDataGrid::HeaderHeight() const { return ItemHeightPx(); }
+
+int TreeDataGrid::ColumnCount() const {
+    const int slot = SlotOf("ColumnCount");
+    const int count = slot >= 0 ? static_cast<int>(Get<float>(slot)) : 1;
+    return std::clamp(count, 1, 8);
+}
+
+void TreeDataGrid::OnSlotChanged(int slot, const Value& value) {
+    TreeView::OnSlotChanged(slot, value);
+    if (writingSort_) return;
+    if (slot == slotSortColumn_) {
+        sortColumn_ = static_cast<int>(Get<float>(slot));
+        Rebuild();
+    } else if (slot == slotSortAscending_) {
+        sortAscending_ = Get<bool>(slot);
+        Rebuild();
+    }
+}
+
+void TreeDataGrid::PublishSort() {
+    if (slotSortColumn_ >= 0 && static_cast<int>(Get<float>(slotSortColumn_)) != sortColumn_) {
+        writingSort_ = true;
+        SetSlotValue(slotSortColumn_, Value::Number(sortColumn_), true);
+        writingSort_ = false;
+    }
+    if (slotSortAscending_ >= 0 && Get<bool>(slotSortAscending_) != sortAscending_) {
+        writingSort_ = true;
+        SetSlotValue(slotSortAscending_, Value::Bool(sortAscending_), true);
+        writingSort_ = false;
+    }
+}
+
+void TreeDataGrid::SortChildren(std::vector<std::shared_ptr<ITreeItem>>& children) {
+    if (sortColumn_ < 0 || sortColumn_ >= ColumnCount() || children.size() < 2) return;
+    const size_t column = static_cast<size_t>(sortColumn_);
+    std::stable_sort(children.begin(), children.end(),
+                     [column, this](const std::shared_ptr<ITreeItem>& a,
+                                    const std::shared_ptr<ITreeItem>& b) {
+        auto text = [column](const std::shared_ptr<ITreeItem>& item) {
+            if (!item) return std::wstring{};
+            if (column == 0) return item->TreeTitle();
+            auto* grid = dynamic_cast<ITreeGridItem*>(item.get());
+            return grid ? grid->TreeCell(column) : std::wstring{};
+        };
+        const std::wstring left = text(a);
+        const std::wstring right = text(b);
+        return sortAscending_ ? left < right : left > right;
+    });
+}
+
+int TreeDataGrid::HeaderColumnAt(const Point& local) const {
+    const Rect view = ViewportRect();
+    if (local.y < view.y || local.y > view.y + HeaderHeight()) return -1;
+    const int cols = ColumnCount();
+    const float colW = view.w / static_cast<float>(cols);
+    if (colW <= 0.0f || local.x < view.x || local.x >= view.x + view.w) return -1;
+    const int column = static_cast<int>((local.x - view.x) / colW);
+    return column >= 0 && column < cols ? column : -1;
+}
+
+void TreeDataGrid::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
+    ++PaintCount;
+    const Color bg = ResolveColor(Get<Color>(SlotOf("Background")), palette);
+    if (bg.a > 0) ctx.FillRect(bounds_, bg);
+
+    const Rect view = ViewportRect();
+    if (view.w <= 0 || view.h <= 0) return;
+    ctx.PushClip(view);
+
+    const int cols = ColumnCount();
+    const float header = HeaderHeight();
+    const float bodyTop = view.y + header;
+    const float colW = view.w / static_cast<float>(cols);
+    const Color headerBg = palette.colors[static_cast<int>(Token::CardBackground)];
+    const Color border = palette.colors[static_cast<int>(Token::CardBorder)];
+    const Color textColor = palette.colors[static_cast<int>(Token::TextPrimary)];
+    const Color muted = palette.colors[static_cast<int>(Token::TextSecondary)];
+    const Color accent = palette.colors[static_cast<int>(Token::Accent)];
+    const float fontSize = std::max(1.0f, Get<float>(SlotOf("FontSize")));
+    const int weight = Get<int>(SlotOf("FontWeight"));
+    const bool showChecks = slotCheckBoxes_ >= 0 && Get<bool>(slotCheckBoxes_);
+
+    ctx.FillRect(Rect{view.x, view.y, view.w, header}, headerBg);
+    for (int c = 0; c < cols; ++c) {
+        const float x = view.x + colW * static_cast<float>(c);
+        std::wstring heading = L"Column " + std::to_wstring(c + 1);
+        if (c == sortColumn_) heading += sortAscending_ ? L"  ^" : L"  v";
+        ctx.DrawTextSingleLine(heading,
+                               Rect{x + 6.0f, view.y, std::max(0.0f, colW - 12.0f), header},
+                               muted, fontSize, weight, TextAlign::Left);
+        if (c > 0) ctx.DrawLine(Point{x, view.y}, Point{x, view.y + view.h}, border, 1.0f);
+    }
+    ctx.DrawLine(Point{view.x, bodyTop}, Point{view.x + view.w, bodyTop}, border, 1.0f);
+
+    const float rowH = ItemHeightPx();
+    for (size_t i = 0; i < Rows().size(); ++i) {
+        const float y = bodyTop + rowH * static_cast<float>(i) - ScrollPx();
+        if (y + rowH < bodyTop) continue;
+        if (y > view.y + view.h) break;
+
+        if (i == SelectedRow()) {
+            ctx.FillRect(Rect{view.x, y, view.w, rowH},
+                         Color{accent.r, accent.g, accent.b, 0.18f});
+        }
+        const Row row = Rows()[i];
+        auto* treeItem = dynamic_cast<ITreeItem*>(row.item.get());
+        auto* gridItem = dynamic_cast<ITreeGridItem*>(row.item.get());
+        if (!treeItem) continue;
+
+        for (int c = 0; c < cols; ++c) {
+            const float x = view.x + colW * static_cast<float>(c);
+            float textX = x + 6.0f;
+            if (c == 0) {
+                const float chevronX = x + 6.0f +
+                    std::max(0.0f, Get<float>(SlotOf("Indent"))) * static_cast<float>(row.depth);
+                const float cy = y + rowH * 0.5f;
+                if (row.expandable) {
+                    if (treeItem->TreeExpanded()) {
+                        ctx.DrawLine(Point{chevronX - 3.0f, cy - 1.0f}, Point{chevronX, cy + 2.0f}, muted);
+                        ctx.DrawLine(Point{chevronX, cy + 2.0f}, Point{chevronX + 3.0f, cy - 1.0f}, muted);
+                    } else {
+                        ctx.DrawLine(Point{chevronX - 2.0f, cy - 3.0f}, Point{chevronX + 2.0f, cy}, muted);
+                        ctx.DrawLine(Point{chevronX + 2.0f, cy}, Point{chevronX - 2.0f, cy + 3.0f}, muted);
+                    }
+                }
+                textX = chevronX + 14.0f;
+                if (showChecks) {
+                    if (auto* check = dynamic_cast<ITreeCheckItem*>(row.item.get())) {
+                        const float checkX = TreeCheckX(view, 0.0f, 0) + 6.0f;
+                        PaintTreeCheckBox(ctx,
+                                          Rect{checkX, y + rowH * 0.5f - 6.0f, 12.0f, 12.0f},
+                                          check->TreeCheckState(), muted, accent);
+                        textX = checkX + 16.0f;
+                    }
+                }
+                if (const Bitmap* icon = IconBitmap(IconKeyFor(row.item)); icon && icon->Valid()) {
+                    constexpr float kIconSize = 16.0f;
+                    ctx.DrawBitmap(icon,
+                                   Rect{textX, y + (rowH - kIconSize) * 0.5f, kIconSize, kIconSize});
+                    textX += kIconSize + 4.0f;
+                }
+            }
+            std::wstring text;
+            if (c == 0) text = treeItem->TreeTitle();
+            else if (gridItem) text = gridItem->TreeCell(static_cast<size_t>(c));
+            if (!text.empty()) {
+                ctx.DrawTextSingleLine(text,
+                                       Rect{textX, y, std::max(0.0f, x + colW - textX), rowH},
+                                       textColor, fontSize, weight, TextAlign::Left);
+            }
+        }
+    }
+    ctx.PopClip();
+}
+
+void TreeDataGrid::OnPointerDown(const Point& local) {
+    if (const int column = HeaderColumnAt(local); column >= 0) {
+        if (sortColumn_ == column) sortAscending_ = !sortAscending_;
+        else {
+            sortColumn_ = column;
+            sortAscending_ = true;
+        }
+        PublishSort();
+        Rebuild();
+        Invalidate(AffectsMeasure | AffectsRender);
+        return;
+    }
+    const Point body{local.x, local.y - HeaderHeight()};
+    if (body.y < 0) return;
+    if (ToggleCheckAt(body)) return;
+    if (ToggleAt(body)) return;
+    const float relY = body.y - ViewportRect().y + ScrollPx();
+    if (relY < 0 || relY >= ItemHeightPx() * static_cast<float>(Rows().size())) return;
+    SelectRow(static_cast<size_t>(relY / ItemHeightPx()));
 }
 
 // ---------------------------------------------------------------------------
@@ -4783,20 +5140,23 @@ void TabView::PushAddCommand() {
     }
 }
 
-bool TabView::OnKeyDown(int vk) {
-    // Left/Right move between tabs. Ctrl+Tab needs modifier state, which the
-    // framework does not track yet (the host would have to pass it in) -- so the
-    // arrows are the supported path for now, and Ctrl+Tab is a follow-up rather
-    // than a silently dead shortcut.
+bool TabView::OnKeyDown(int vk) { return OnKeyDown(vk, 0); }
+
+bool TabView::OnKeyDown(int vk, int modifiers) {
     const int count = static_cast<int>(ItemCount());
     if (count == 0) return Widget::OnKeyDown(vk);
-    if (vk == KeyLeft || vk == KeyRight) {
-        int next = selectedIndex_ + (vk == KeyRight ? 1 : -1);
+    const bool ctrlTab = vk == KeyTab && (modifiers & ModCtrl) != 0;
+    if (vk == KeyLeft || vk == KeyRight || ctrlTab) {
+        int step = (vk == KeyRight) ? 1 : -1;
+        if (ctrlTab) step = (modifiers & ModShift) ? -1 : 1;
+        int next = selectedIndex_ + step;
         if (next < 0) next = count - 1;
         if (next >= count) next = 0;
         SetSelectedIndex(next);
         return true;
     }
+    // Do not call Widget's modifier-aware overload: its default forwards to the
+    // single-argument virtual, which would recurse back into this method.
     return Widget::OnKeyDown(vk);
 }
 
@@ -7835,6 +8195,8 @@ void SvgImage::OnSlotChanged(int slot, const Value& value) {
         decodedSource_.clear();
         decodedSize_ = 0;
         bitmap_.reset();
+        tintedBitmap_.reset();
+        tintedArgb_ = 0;
     }
 }
 
@@ -7863,7 +8225,7 @@ void SvgImage::Arrange(const Rect& finalRect) {
                    bounds_.y + (bounds_.h - h) * 0.5f, w, h};
 }
 
-void SvgImage::OnPaint(PaintCtx& ctx, const ThemePalette&) {
+void SvgImage::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     EnsureDecoded();
     if (!bitmap_) return;
     const Thickness margin = Get<Thickness>(SlotOf("Margin"));
@@ -7871,7 +8233,35 @@ void SvgImage::OnPaint(PaintCtx& ctx, const ThemePalette&) {
                    std::max(0.0f, bounds_.w - margin.H()),
                    std::max(0.0f, bounds_.h - margin.V())};
     if (box.w <= 0 || box.h <= 0) return;
-    ctx.DrawBitmap(bitmap_.get(), box, nullptr);
+
+    const int fgSlot = SlotOf("Foreground");
+    const Color fgRaw = fgSlot >= 0 ? Get<Color>(fgSlot) : Color{};
+    if (fgRaw.token == Token::None) {
+        ctx.DrawBitmap(bitmap_.get(), box, nullptr);
+        return;
+    }
+    const Color foreground = ResolveColor(fgRaw, palette);
+    // Recolour the monochrome SVG to the resolved foreground, keeping the
+    // per-pixel alpha (the strokes are anti-aliased). Cache by ARGB so a paint
+    // does not rebuild the bitmap every frame.
+    const auto toByte = [](float v) -> uint32_t {
+        return static_cast<uint32_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+    };
+    const uint32_t argb = (toByte(foreground.a) << 24) | (toByte(foreground.r) << 16) |
+                          (toByte(foreground.g) << 8) | toByte(foreground.b);
+    if (!tintedBitmap_ || tintedArgb_ != argb) {
+        auto tinted = std::make_shared<Bitmap>();
+        tinted->width = bitmap_->width;
+        tinted->height = bitmap_->height;
+        tinted->pixels.resize(bitmap_->pixels.size());
+        for (size_t i = 0; i < bitmap_->pixels.size(); ++i) {
+            const uint32_t a = (bitmap_->pixels[i] >> 24) & 0xFF;
+            tinted->pixels[i] = (a << 24) | (argb & 0x00FFFFFF);
+        }
+        tintedBitmap_ = tinted;
+        tintedArgb_ = argb;
+    }
+    ctx.DrawBitmap(tintedBitmap_.get(), box, nullptr);
 }
 
 void Image::EnsureDecoded() {
@@ -8904,8 +9294,11 @@ CompositionCaret AutoSuggestBox::ImeCaret() const {
         x += svc->Measure(Get<std::wstring>(SlotOf("Text")), fontSize, WeightNormal).w;
     }
     CompositionCaret caret;
-    caret.x = x;
-    caret.y = bounds_.y + margin.t + pad.t;
+    // Same scroll correction as TextBox::ImeCaret: the basic page hosts both
+    // fields inside a ScrollViewer, and IMM positions are window-relative.
+    const Point window = ToWindow(Point{x, bounds_.y + margin.t + pad.t});
+    caret.x = window.x;
+    caret.y = window.y;
     caret.lineHeight = lineH;
     return caret;
 }

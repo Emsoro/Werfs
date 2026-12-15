@@ -31,14 +31,19 @@
 
 namespace wui {
 
-// Where the candidate window should appear, in WINDOW coordinates (DIPs, same space as
-// Widget bounds). The host converts to screen pixels; keeping the framework in DIPs is what
-// lets the position be asserted without a window.
+// Where the candidate window should appear, in WINDOW coordinates (DIPs, already
+// corrected for ancestor scroll). The host scales these DIPs to physical CLIENT
+// pixels, which is the space IMM expects; no ClientToScreen is involved.
 struct CompositionCaret {
     float x = 0.0f;
     float y = 0.0f;
     float lineHeight = 16.0f;
 };
+
+// Candidate-list top-left in the same window/DIP space as the caret. It sits one
+// line BELOW the caret: placing it at the caret itself makes Microsoft Pinyin cover
+// the field it is composing in.
+Point ImeCandidatePosition(const CompositionCaret& caret);
 
 // Implemented by the platform layer (Win32 IME) and by the headless harness.
 class ITextInputService {

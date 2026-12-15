@@ -270,6 +270,7 @@ public:
     }
 
     bool Active() const override { return active_; }
+    std::wstring AutomationName() const override { return L"Menu"; }
 
     // Lets the bar hand hover-opening behaviour to the layer. A menu opened by
     // clicking its title should follow the pointer; that is the whole point of a
@@ -639,6 +640,7 @@ public:
 
     bool Active() const override { return active_; }
     bool LightDismiss() const override { return false; }
+    std::wstring AutomationName() const override { return title_; }
 
     // Test hooks.
     Rect ButtonBounds(size_t index) const {
@@ -925,6 +927,7 @@ public:
 
     bool Active() const override { return active_; }
     bool LightDismiss() const override { return lightDismiss_; }
+    std::wstring AutomationName() const override { return L"Flyout"; }
 
 private:
     void Relayout() {
@@ -1040,6 +1043,8 @@ public:
     bool OnKeyDown(int, int) override { return false; }
     bool Active() const override { return active_; }
     bool LightDismiss() const override { return false; }
+    bool IsModal() const override { return false; }
+    std::wstring AutomationName() const override { return text_; }
 
 private:
     static constexpr float kFontSize = 11.0f;

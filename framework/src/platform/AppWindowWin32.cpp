@@ -19,6 +19,8 @@
 #pragma comment(lib, "shell32.lib")
 
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -35,9 +37,11 @@
 #include "D2DRender.h"
 #include "Mvvm.h"
 #include "Overlay.h"
+#include "Telemetry.h"
 #include "TextInput.h"
 #include "Theme.h"
 #include "Types.h"
+#include "UiaProvider.h"
 #include "Widget.h"
 
 using Microsoft::WRL::ComPtr;
@@ -48,6 +52,10 @@ namespace {
 constexpr wchar_t kWindowClass[] = L"WuiAppWindow";
 constexpr UINT_PTR kFrameTimer = 1;
 constexpr UINT kFrameIntervalMs = 16;
+// Window-level dirty grid. The widget tree tracks only boolean dirty flags, so
+// regions that come from a known local event are accumulated here while every
+// unknown/global change still falls back to a full-window invalidation.
+constexpr int kDirtyTileSizePx = 64;
 
 // The frame pump reports REAL elapsed time, measured rather than assumed: the
 // timer fires every 16 ms but Windows does not guarantee it, and easing against a
@@ -112,6 +120,13 @@ std::string HResultText(const char* step, HRESULT hr) {
 DWriteTextService& SharedTextService() {
     static DWriteTextService service;
     return service;
+}
+
+size_t CountWidgets(const Widget* widget) {
+    if (!widget) return 0;
+    size_t count = 1;
+    for (const auto& child : widget->Children()) count += CountWidgets(child.get());
+    return count;
 }
 
 } // namespace
@@ -180,6 +195,21 @@ struct AppWindow::Impl final : IImeHost {
     std::vector<AcceleratorEntry> accelerators;
     FrameClock clock;
 
+    // Dirty-region state. `dirtyAll` wins over `dirtyTiles`: widget-level
+    // invalidation carries no bounds, so those changes must repaint everything.
+    bool dirtyAll = true;
+    bool frameTimerActive = false;
+    int dirtyTilesX = 0;
+    int dirtyTilesY = 0;
+    std::vector<uint64_t> dirtyTiles;
+    uint32_t lastDirtyTiles = 0;
+    int lastHoverX = -1;
+    int lastHoverY = -1;
+    FrameTelemetry telemetry;
+    // F12 opens a lightweight in-window diagnostics panel. It is host state, not
+    // document state, so WAML and the ViewModel never see it.
+    bool inspectorVisible = false;
+
     // A bool ViewModel property drives the theme. The source is kept so the
     // subscription can be dropped in the destructor: a still-subscribed observer
     // is a dangling pointer waiting for the page's next toggle.
@@ -198,7 +228,15 @@ struct AppWindow::Impl final : IImeHost {
     bool RegisterWindowClass();
     bool CreateWindowHandle();
     void EnsureTarget();
+    void RequestFrame();
+    void StopFrame();
+    void EnsureDirtyTiles();
+    void MarkDirtyAll();
+    void MarkDirtyRectPx(int x, int y, int w, int h);
+    void MarkDirtyAround(int x, int y, int radiusPx);
+    void FlushDirtyRegion();
     bool Paint();
+    void PaintInspector(PaintCtx& ctx, const ThemePalette& palette, const Size& viewport);
     bool SavePlacementFile() const;
     bool LoadPlacementFile();
     void ApplyWindowCorners();
@@ -223,6 +261,106 @@ struct AppWindow::Impl final : IImeHost {
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 };
 
+void AppWindow::Impl::RequestFrame() {
+    if (!hwnd || frameTimerActive) return;
+    if (SetTimer(hwnd, kFrameTimer, kFrameIntervalMs, nullptr) != 0) {
+        frameTimerActive = true;
+        // A restarted pump must not hand an animation the whole idle gap.
+        clock.last = {};
+    }
+}
+
+void AppWindow::Impl::StopFrame() {
+    if (!hwnd || !frameTimerActive) return;
+    KillTimer(hwnd, kFrameTimer);
+    frameTimerActive = false;
+}
+
+void AppWindow::Impl::EnsureDirtyTiles() {
+    if (!hwnd) return;
+    RECT client{};
+    if (!GetClientRect(hwnd, &client)) return;
+    const int tilesX = std::max(1, static_cast<int>((client.right + kDirtyTileSizePx - 1) /
+                                                   kDirtyTileSizePx));
+    const int tilesY = std::max(1, static_cast<int>((client.bottom + kDirtyTileSizePx - 1) /
+                                                   kDirtyTileSizePx));
+    if (tilesX == dirtyTilesX && tilesY == dirtyTilesY) return;
+    dirtyTilesX = tilesX;
+    dirtyTilesY = tilesY;
+    dirtyTiles.assign(static_cast<size_t>(tilesX) *
+                          static_cast<size_t>((tilesY + 63) / 64),
+                      0);
+}
+
+void AppWindow::Impl::MarkDirtyAll() {
+    if (!hwnd) return;
+    dirtyAll = true;
+    RequestFrame();
+}
+
+void AppWindow::Impl::MarkDirtyRectPx(int x, int y, int w, int h) {
+    if (!hwnd || w <= 0 || h <= 0) return;
+    RECT client{};
+    if (!GetClientRect(hwnd, &client)) return;
+    const int x0 = std::max(0, x);
+    const int y0 = std::max(0, y);
+    const int x1 = std::min(x + w, static_cast<int>(client.right));
+    const int y1 = std::min(y + h, static_cast<int>(client.bottom));
+    if (x0 >= x1 || y0 >= y1) return;
+    EnsureDirtyTiles();
+    if (dirtyTiles.empty()) return;
+    const int tx0 = x0 / kDirtyTileSizePx;
+    const int ty0 = y0 / kDirtyTileSizePx;
+    const int tx1 = (x1 - 1) / kDirtyTileSizePx;
+    const int ty1 = (y1 - 1) / kDirtyTileSizePx;
+    const size_t wordsPerRow = static_cast<size_t>((dirtyTilesX + 63) / 64);
+    for (int ty = ty0; ty <= ty1 && ty < dirtyTilesY; ++ty) {
+        for (int tx = tx0; tx <= tx1 && tx < dirtyTilesX; ++tx) {
+            const size_t word = static_cast<size_t>(ty) * wordsPerRow +
+                                static_cast<size_t>(tx / 64);
+            if (word < dirtyTiles.size()) dirtyTiles[word] |= (uint64_t{1} << (tx % 64));
+        }
+    }
+    RequestFrame();
+}
+
+void AppWindow::Impl::MarkDirtyAround(int x, int y, int radiusPx) {
+    MarkDirtyRectPx(x - radiusPx, y - radiusPx, radiusPx * 2, radiusPx * 2);
+}
+
+void AppWindow::Impl::FlushDirtyRegion() {
+    if (!hwnd) return;
+    if (dirtyAll) {
+        lastDirtyTiles = static_cast<uint32_t>(dirtyTilesX * dirtyTilesY);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        dirtyAll = false;
+        return;
+    }
+    if (dirtyTiles.empty()) return;
+    uint32_t dirtyCount = 0;
+    RECT client{};
+    if (!GetClientRect(hwnd, &client)) return;
+    const size_t wordsPerRow = static_cast<size_t>((dirtyTilesX + 63) / 64);
+    for (int ty = 0; ty < dirtyTilesY; ++ty) {
+        for (int tx = 0; tx < dirtyTilesX; ++tx) {
+            const size_t word = static_cast<size_t>(ty) * wordsPerRow +
+                                static_cast<size_t>(tx / 64);
+            if (word >= dirtyTiles.size() ||
+                (dirtyTiles[word] & (uint64_t{1} << (tx % 64))) == 0)
+                continue;
+            RECT rc{};
+            rc.left = tx * kDirtyTileSizePx;
+            rc.top = ty * kDirtyTileSizePx;
+            rc.right = std::min((tx + 1) * kDirtyTileSizePx, static_cast<int>(client.right));
+            rc.bottom = std::min((ty + 1) * kDirtyTileSizePx, static_cast<int>(client.bottom));
+            InvalidateRect(hwnd, &rc, FALSE);
+            ++dirtyCount;
+        }
+    }
+    lastDirtyTiles = dirtyCount;
+    std::fill(dirtyTiles.begin(), dirtyTiles.end(), 0);
+}
+
 void AppWindow::Impl::ThemeObserver::OnSourceChanged(const Value& value) {
     if (owner) owner->OnThemeValue(value);
 }
@@ -236,10 +374,15 @@ void AppWindow::Impl::OnThemeValue(const Value& value) {
     // Brushes are keyed by resolved colour, so a different palette naturally
     // misses the cache; no brush table needs clearing.
     if (root) root->Invalidate(AffectsRender);
-    if (hwnd) InvalidateRect(hwnd, nullptr, FALSE);
+    if (hwnd) MarkDirtyAll();
 }
 
 float AppWindow::Scale() const { return impl_ ? impl_->scale : 1.0f; }
+
+const FrameTelemetry& AppWindow::Telemetry() const {
+    static const FrameTelemetry empty{};
+    return impl_ ? impl_->telemetry : empty;
+}
 
 void* AppWindow::Hwnd() const { return impl_ ? impl_->hwnd : nullptr; }
 ITextService* AppWindow::Text() const { return &SharedTextService(); }
@@ -471,7 +614,7 @@ bool AppWindow::SetThemeId(std::string_view id) {
 }
 
 void AppWindow::Invalidate() {
-    if (impl_ && impl_->hwnd) InvalidateRect(impl_->hwnd, nullptr, FALSE);
+    if (impl_ && impl_->hwnd) impl_->MarkDirtyAll();
 }
 
 // ---------------------------------------------------------------------------
@@ -500,13 +643,79 @@ void AppWindow::Impl::EnsureTarget() {
     }
 }
 
+void AppWindow::Impl::PaintInspector(PaintCtx& ctx, const ThemePalette& palette,
+                                     const Size& viewport) {
+    const float width = std::min(440.0f, std::max(260.0f, viewport.w - 24.0f));
+    const Rect panel{viewport.w - width - 12.0f, 12.0f, width, 148.0f};
+    Color background = palette.colors[static_cast<int>(Token::CardBackground)];
+    background.a = 0.94f;
+    Color border = palette.colors[static_cast<int>(Token::CardBorder)];
+    border.a = 0.85f;
+    const Color text = palette.colors[static_cast<int>(Token::TextPrimary)];
+    const Color muted = palette.colors[static_cast<int>(Token::TextSecondary)];
+
+    ctx.FillRoundRect(panel, 8.0f, background);
+    ctx.StrokeRect(panel, border, 1.0f, 8.0f);
+    ctx.DrawTextSingleLine(L"WERFS INSPECTOR  [F12]",
+                           Rect{panel.x + 12.0f, panel.y + 8.0f, panel.w - 24.0f, 20.0f},
+                           text, 12.0f, WeightBold, TextAlign::Left);
+
+    OverlayLayer* overlay = root ? root->Overlay() : nullptr;
+    const bool overlayActive = overlay && overlay->Active();
+    std::wstring overlayName = overlayActive ? overlay->AutomationName() : std::wstring{};
+    if (overlayName.empty()) overlayName = overlayActive ? L"layer" : L"none";
+    Widget* focus = focused.lock().get();
+    Widget* hover = hovered.lock().get();
+    const auto widgetName = [](Widget* widget) -> std::wstring {
+        if (!widget) return L"-";
+        if (!widget->Name().empty()) return a11y_detail::NarrowToWide(widget->Name());
+        return a11y_detail::NarrowToWide(widget->TypeName());
+    };
+
+    wchar_t line[256]{};
+    std::swprintf(line, sizeof(line) / sizeof(line[0]), L"frames=%llu  p95=%.1f ms  fps=%.1f",
+                  static_cast<unsigned long long>(telemetry.frame_count()),
+                  telemetry.p95_frame_ms(), telemetry.estimated_fps());
+    ctx.DrawTextSingleLine(line, Rect{panel.x + 12.0f, panel.y + 32.0f, panel.w - 24.0f, 16.0f},
+                           text, 11.0f, WeightNormal, TextAlign::Left);
+
+    std::swprintf(line, sizeof(line) / sizeof(line[0]),
+                  L"layout=%.2f ms  paint=%.2f ms  frame=%.2f ms",
+                  telemetry.avg_layout_ms(), telemetry.avg_paint_ms(),
+                  telemetry.avg_frame_ms());
+    ctx.DrawTextSingleLine(line, Rect{panel.x + 12.0f, panel.y + 48.0f, panel.w - 24.0f, 16.0f},
+                           text, 11.0f, WeightNormal, TextAlign::Left);
+
+    std::swprintf(line, sizeof(line) / sizeof(line[0]), L"dirty tiles=%u  binding errors=%zu",
+                  telemetry.last().dirty_tiles, BindingErrorCount());
+    ctx.DrawTextSingleLine(line, Rect{panel.x + 12.0f, panel.y + 64.0f, panel.w - 24.0f, 16.0f},
+                           text, 11.0f, WeightNormal, TextAlign::Left);
+
+    std::swprintf(line, sizeof(line) / sizeof(line[0]), L"widgets=%zu  overlay=%ls  modal=%ls",
+                  CountWidgets(root.get()), overlayName.c_str(),
+                  overlayActive && overlay->IsModal() ? L"yes" : L"no");
+    ctx.DrawTextSingleLine(line, Rect{panel.x + 12.0f, panel.y + 80.0f, panel.w - 24.0f, 16.0f},
+                           text, 11.0f, WeightNormal, TextAlign::Left);
+
+    std::swprintf(line, sizeof(line) / sizeof(line[0]), L"focus=%ls  hover=%ls",
+                  widgetName(focus).c_str(), widgetName(hover).c_str());
+    ctx.DrawTextSingleLine(line, Rect{panel.x + 12.0f, panel.y + 96.0f, panel.w - 24.0f, 16.0f},
+                           text, 11.0f, WeightNormal, TextAlign::Left);
+
+    ctx.DrawTextSingleLine(L"Native Win32 UIA provider active on demand",
+                           Rect{panel.x + 12.0f, panel.y + 118.0f, panel.w - 24.0f, 16.0f},
+                           muted, 10.0f, WeightNormal, TextAlign::Left);
+}
+
 bool AppWindow::Impl::Paint() {
     EnsureTarget();
     if (!target || !root) return false;
+    const auto t0 = std::chrono::steady_clock::now();
     RECT rc{};
     GetClientRect(hwnd, &rc);
     // Layout runs in DIPs, so the available size is the client size in DIPs.
     root->ForceLayout(Size{Dip(rc.right - rc.left), Dip(rc.bottom - rc.top)});
+    const auto t1 = std::chrono::steady_clock::now();
 
     const ThemePalette palette = hooks.paletteProvider
                                      ? *hooks.paletteProvider()
@@ -516,11 +725,19 @@ bool AppWindow::Impl::Paint() {
     target->Clear(D2D1::ColorF(bg.r, bg.g, bg.b, 1.0f));
     paint.SetPalette(palette);
     root->PaintTree(paint, palette);
+    if (inspectorVisible)
+        PaintInspector(paint, palette,
+                       Size{Dip(rc.right - rc.left), Dip(rc.bottom - rc.top)});
     const HRESULT hr = target->EndDraw();
+    const auto t2 = std::chrono::steady_clock::now();
+    const auto ms = [](auto from, auto to) {
+        return std::chrono::duration<float, std::milli>(to - from).count();
+    };
+    telemetry.record(ms(t0, t1), ms(t1, t2), ms(t0, t2), lastDirtyTiles);
     if (hr == D2DERR_RECREATE_TARGET) {
         target.Reset();
         paint.Attach(nullptr, nullptr);
-        InvalidateRect(hwnd, nullptr, FALSE);
+        MarkDirtyAll();
     }
     return true;
 }
@@ -666,7 +883,7 @@ bool AppWindow::Impl::HandleAcceleratorKey(int vk, int mods) {
         auto* command = dynamic_cast<ICommand*>(entry.command.get());
         if (!command || !command->CanExecute()) return true; // consumed, no-op
         command->Execute();
-        InvalidateRect(hwnd, nullptr, FALSE);
+        MarkDirtyAll();
         return true;
     }
     return false;
@@ -683,13 +900,24 @@ void AppWindow::Impl::UpdateHover(Widget* next, int x, int y) {
             // the hovered widget was also the pressed one -- a scrollbar thumb drag
             // alternated between raw and shifted y and flickered.
             next->OnPointerMove(next->ToLocal(LocalPoint(x, y)));
+            // Same-widget moves only change the highlight near the pointer. Mark
+            // both the old and the new spot so a previous glow is cleared too.
+            constexpr int kHoverRadiusPx = 96;
+            MarkDirtyAround(x, y, kHoverRadiusPx);
+            if (lastHoverX >= 0) MarkDirtyAround(lastHoverX, lastHoverY, kHoverRadiusPx);
         }
+        lastHoverX = x;
+        lastHoverY = y;
         return;
     }
     if (previous) previous->OnPointerLeave();
     hovered = Track(next);
     if (WidgetPtr now = hovered.lock()) now->OnPointerEnter();
-    InvalidateRect(hwnd, nullptr, FALSE);
+    // Enter/leave can repaint the whole control, whose bounds the window does not
+    // know; keep the conservative full-window invalidation here.
+    MarkDirtyAll();
+    lastHoverX = next ? x : -1;
+    lastHoverY = next ? y : -1;
 }
 
 void AppWindow::Impl::SetFocusTo(Widget* next) {
@@ -733,7 +961,8 @@ LRESULT CALLBACK AppWindow::Impl::WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPA
 bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT& out) {
     switch (msg) {
     case WM_CREATE:
-        SetTimer(hwnd, kFrameTimer, kFrameIntervalMs, nullptr);
+        EnsureDirtyTiles();
+        MarkDirtyAll();
         // Install the platform services as soon as there is an HWND: the candidate
         // window can only be positioned once a window exists, and a composition
         // that starts before this would have nowhere to go.
@@ -746,8 +975,9 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
     case WM_TIMER:
         if (wp != kFrameTimer) return false;
         {
-            // Tick unconditionally: a page that installs its tree late would
-            // otherwise see the whole wall-clock gap as one frame delta.
+            // The timer is now on demand. Resetting on restart would make the
+            // first tick after an idle gap report a huge delta, so RequestFrame
+            // clears the clock and this first tick is a normal 1/60 step.
             const float dt = clock.Tick();
             if (root) {
                 AnimationHost::AdvanceAll(dt);
@@ -765,10 +995,14 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
                 out = 0;
                 return true;
             }
-            // Repaint only when something is actually dirty; a free-running repaint
-            // wastes a core and hides invalidation bugs.
-            if (root && (root->LayoutDirty() || root->PaintDirty()))
-                InvalidateRect(hwnd, nullptr, FALSE);
+            const bool treeDirty = root && (root->LayoutDirty() || root->PaintDirty());
+            if (treeDirty) MarkDirtyAll();
+            FlushDirtyRegion();
+            // Stop only when nobody is animating and nothing is awaiting paint.
+            // An animation that settles keeps the timer for exactly one more
+            // tick; the next one sees no work and shuts the pump down.
+            if (!AnimationHost::AnyBusy() && !treeDirty && !dirtyAll && dirtyTiles.empty())
+                StopFrame();
             out = 0;
             return true;
         }
@@ -789,7 +1023,7 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
             paint.SetDpi(static_cast<float>(HIWORD(wp)));
         }
         if (root) root->Invalidate(AffectsMeasure | AffectsRender);
-        InvalidateRect(hwnd, nullptr, FALSE);
+        MarkDirtyAll();
         out = 0;
         return true;
     }
@@ -803,7 +1037,8 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
                                        static_cast<UINT32>(rc.bottom - rc.top)));
             paint.ClearCaches();
         }
-        InvalidateRect(hwnd, nullptr, FALSE);
+        EnsureDirtyTiles();
+        MarkDirtyAll();
         out = 0;
         return true;
 
@@ -886,6 +1121,22 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
         return true;
     }
 
+    // UIA asks for the root provider here. Build the semantic tree at query time
+    // so a screen reader sees current selection/focus state, and release our own
+    // reference after UiaReturnRawElementProvider takes ownership.
+    case WM_GETOBJECT:
+        if (lp == UiaRootObjectId || lp == OBJID_CLIENT) {
+            bool modal = false;
+            auto semanticRoot = BuildSemanticTree(root, &modal);
+            if (!semanticRoot) break;
+            auto* provider = new Win32A11yProvider(semanticRoot, semanticRoot, hwnd, scale);
+            out = UiaReturnRawElementProvider(
+                hwnd, wp, lp, static_cast<IRawElementProviderSimple*>(provider));
+            provider->Release();
+            return true;
+        }
+        return false;
+
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         BeginPaint(hwnd, &ps);
@@ -908,7 +1159,9 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
         if (OverlayLayer* layer = CurrentOverlay()) {
             PrepareOverlay(layer);
             layer->OnPointerMove(LocalPoint(x, y));
-            InvalidateRect(hwnd, nullptr, FALSE);
+            // Overlay hover is another local visual change; the overlay owns its
+            // own hit geometry, so only the neighbourhood of the pointer is marked.
+            MarkDirtyAround(x, y, 96);
             out = 0;
             return true;
         }
@@ -967,7 +1220,7 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
         if (!hitWidget) hitWidget = root.get();
         const int notches = GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA;
         if (hitWidget && hitWidget->OnPointerWheel(static_cast<float>(notches) * 3.0f)) {
-            InvalidateRect(hwnd, nullptr, FALSE);
+            MarkDirtyAll();
             out = 0;
             return true;
         }
@@ -994,7 +1247,7 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
             middlePressed.reset();
         }
         ReleaseCapture();
-        InvalidateRect(hwnd, nullptr, FALSE);
+        MarkDirtyAll();
         out = 0;
         return true;
     }
@@ -1012,7 +1265,7 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
             if (overlayCapture) SetCapture(hwnd);
             else ReleaseCapture();
             if (consumed) {
-                InvalidateRect(hwnd, nullptr, FALSE);
+                MarkDirtyAll();
                 out = 0;
                 return true;
             }
@@ -1038,7 +1291,7 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
         // point made controls ignore clicks after scrolling.
         if (hitWidget) hitWidget->OnPointerDown(hitWidget->ToLocal(LocalPoint(x, y)));
         SetCapture(hwnd);
-        InvalidateRect(hwnd, nullptr, FALSE);
+        MarkDirtyAll();
         out = 0;
         return true;
     }
@@ -1058,7 +1311,7 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
             // only with the keyboard -- a mouse click highlighted a row but never
             // selected it.
             if (OverlayLayer* layer = CurrentOverlay()) layer->OnPointerUp(LocalPoint(x, y));
-            InvalidateRect(hwnd, nullptr, FALSE);
+            MarkDirtyAll();
             out = 0;
             return true;
         }
@@ -1067,16 +1320,22 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
             p->OnPointerUp(p->ToLocal(LocalPoint(x, y)));
             pressed.reset();
         }
-        InvalidateRect(hwnd, nullptr, FALSE);
+        MarkDirtyAll();
         out = 0;
         return true;
     }
 
     case WM_KEYDOWN: {
         modifiers = CurrentModifiers();
+        if (wp == VK_F12) {
+            inspectorVisible = !inspectorVisible;
+            MarkDirtyAll();
+            out = 0;
+            return true;
+        }
         if (OverlayLayer* layer = CurrentOverlay()) {
             if (layer->OnKeyDown(static_cast<int>(wp), modifiers)) {
-                InvalidateRect(hwnd, nullptr, FALSE);
+                MarkDirtyAll();
                 out = 0;
                 return true;
             }
@@ -1092,7 +1351,7 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
         // text selection rather than a menu shortcut. Only an unhandled key falls
         // through to the accelerator table.
         if (focusedNow && focusedNow->OnKeyDown(static_cast<int>(wp), modifiers)) {
-            InvalidateRect(hwnd, nullptr, FALSE);
+            MarkDirtyAll();
             out = 0;
             return true;
         }
@@ -1116,7 +1375,7 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
         WidgetPtr focusedNow = focused.lock();
         if (focusedNow && !focusedNow->Composing()) {
             if (focusedNow->OnChar(static_cast<wchar_t>(wp))) {
-                InvalidateRect(hwnd, nullptr, FALSE);
+                MarkDirtyAll();
                 out = 0;
                 return true;
             }
@@ -1139,7 +1398,7 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
         // menu even when the click landed on the title text inside a tab.
         for (Widget* w = Hit(pt.x, pt.y); w != nullptr; w = w->Parent()) {
             if (w->OnContextMenuRequest(w->ToLocal(LocalPoint(pt.x, pt.y)))) {
-                InvalidateRect(hwnd, nullptr, FALSE);
+                MarkDirtyAll();
                 out = 0;
                 return true;
             }
@@ -1154,13 +1413,13 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
 
     case WM_IME_COMPOSITION:
         if (ime) ime->Compose(static_cast<unsigned long long>(lp));
-        InvalidateRect(hwnd, nullptr, FALSE);
+        MarkDirtyAll();
         out = 0;
         return true;
 
     case WM_IME_ENDCOMPOSITION:
         if (ime) ime->End();
-        InvalidateRect(hwnd, nullptr, FALSE);
+        MarkDirtyAll();
         out = 0;
         return true;
 

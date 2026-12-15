@@ -17,6 +17,7 @@ class TypeInfo;
 class Widget;
 class ITextService;
 class DataTemplate;
+class StyleScope;
 
 // ---------------------------------------------------------------------------
 // Compiled document model (immutable after validation, reusable for many
@@ -137,6 +138,8 @@ struct PropertyEntry {
     size_t offset = 0;
 };
 
+using StyleOwner = std::shared_ptr<const std::vector<std::shared_ptr<StyleDesc>>>;
+
 struct NodeDesc {
     std::string typeName; // qualified "wui/Button"
     const TypeInfo* type = nullptr;
@@ -155,7 +158,10 @@ struct NodeDesc {
     // owner the host reads freed memory and silently sees zero setters -- the exact
     // failure that made every trigger appear to do nothing.
     const StyleDesc* style = nullptr;
-    std::shared_ptr<const std::vector<std::shared_ptr<StyleDesc>>> styleOwner;
+    // Raw reference text (without the StaticResource wrapper), kept so an
+    // instantiation-time StyleScope can replace the resolved style by key.
+    std::string styleKey;
+    StyleOwner styleOwner;
     size_t offset = 0;
 };
 
@@ -165,7 +171,7 @@ struct CompiledDocument {
     // Style definitions by key, in document order. Kept alive with the document
     // because NodeDesc::style points into it. Shared (not owned per node) so a
     // template instance costs a pointer, not a copy.
-    std::shared_ptr<const std::vector<std::shared_ptr<StyleDesc>>> styles;
+    StyleOwner styles;
     // Mutable during the collect pass only; frozen into `styles` before validation.
     std::vector<std::shared_ptr<StyleDesc>> pendingStyles;
     // Named literals from <ResourceDictionary>, available to every literal in the
@@ -178,8 +184,11 @@ struct CompiledDocument {
 
     // Instantiate a fresh widget tree. Bindings are attached but not yet bound
     // to a data context (call SetDataContext on the root).
-    WidgetPtr Instantiate(ITextService* text) const;
+    WidgetPtr Instantiate(ITextService* text, const StyleScope* scope = nullptr) const;
     const StyleDesc* FindStyle(const std::string& key) const;
+    // Like FindStyle, but also reports the shared vector that owns the style so
+    // widgets instantiated from a global registry-style keep trigger hosts alive.
+    const StyleDesc* FindStyleWithOwner(const std::string& key, StyleOwner* owner) const;
     const ResourceValue* FindResource(const std::string& key) const;
 };
 
@@ -199,7 +208,8 @@ std::unique_ptr<CompiledDocument> ParseWaml(std::string_view source, const Parse
                                             DiagnosticBag& diagnostics);
 
 // Builds widget tree from a compiled document (used by Instantiate and by tests).
-WidgetPtr InstantiateNode(const NodeDesc& node, ITextService* text);
+WidgetPtr InstantiateNode(const NodeDesc& node, ITextService* text,
+                          const StyleScope* scope = nullptr);
 
 // Parses a color literal or theme token. Returns false when invalid and fills
 // `suggestion` with the closest token name.

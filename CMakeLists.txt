@@ -87,7 +87,7 @@ target_compile_definitions(wui_framework PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
 add_library(wui_render_d2d STATIC
     framework/src/render/D2DRender.cpp
     framework/src/platform/AppWindowWin32.cpp)
-target_link_libraries(wui_render_d2d PUBLIC wui_framework d2d1 dwrite windowscodecs ole32)
+target_link_libraries(wui_render_d2d PUBLIC wui_framework d2d1 dwrite windowscodecs ole32 oleaut32 uiautomationcore)
 
 
 # ---------------------------------------------------------------------------
@@ -123,8 +123,8 @@ function(add_sample NAME)
     add_custom_command(
         OUTPUT ${res}
         COMMAND rc /nologo /fo${res}
-                /dWUI_VERSION_MAJOR=0 /dWUI_VERSION_MINOR=22
-                /dWUI_VERSION_PATCH=1 /dWUI_VERSION_BUILD=0
+                /dWUI_VERSION_MAJOR=0 /dWUI_VERSION_MINOR=23
+                /dWUI_VERSION_PATCH=0 /dWUI_VERSION_BUILD=0
                 ${dir}/resources/app.rc
         DEPENDS ${dir}/resources/app.rc
         COMMENT "Compiling ${NAME} resources"
