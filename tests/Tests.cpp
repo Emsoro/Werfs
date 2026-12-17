@@ -2418,6 +2418,37 @@ TEST("grid: spacing adds between tracks only") {
     CHECK(kids[1]->Bounds().x == 220.0f);
 }
 
+TEST("grid: child alignment places the child inside its cell") {
+    DiagnosticBag bag;
+    auto doc = CompileWaml(
+        "<Page><Grid ColumnDefinitions=\"*\" RowDefinitions=\"*\">"
+        "<Border Grid.Column=\"0\" Width=\"40\" Height=\"20\""
+        " HorizontalAlignment=\"Right\" VerticalAlignment=\"Bottom\"/>"
+        "<Border Grid.Column=\"0\" Width=\"40\" Height=\"20\""
+        " HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\"/>"
+        "</Grid></Page>",
+        ParseOptions{"grid-align.waml"}, bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    auto* grid = dynamic_cast<Grid*>(root->Children()[0].get());
+    CHECK(grid != nullptr);
+    if (!grid) return;
+    grid->ForceLayout(Size{200, 100});
+    auto& kids = root->Children()[0]->Children();
+    CHECK(kids.size() == 2);
+    // Right/Bottom: shrunk to the desired size and pinned to the cell's corner.
+    CHECK(kids[0]->Bounds().x == 160.0f);
+    CHECK(kids[0]->Bounds().y == 80.0f);
+    CHECK(kids[0]->Bounds().w == 40.0f);
+    CHECK(kids[0]->Bounds().h == 20.0f);
+    // Center: centered in the cell.
+    CHECK(kids[1]->Bounds().x == 80.0f);
+    CHECK(kids[1]->Bounds().y == 40.0f);
+    CHECK(kids[1]->Bounds().w == 40.0f);
+    CHECK(kids[1]->Bounds().h == 20.0f);
+}
+
 TEST("wrappanel: wraps to a second line when out of room") {
     DiagnosticBag bag;
     auto doc = CompileWaml(

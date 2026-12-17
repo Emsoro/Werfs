@@ -2292,7 +2292,38 @@ void Grid::Arrange(const Rect& finalRect) {
         for (size_t i = c0; i <= c1; ++i) w += colW[i];
         float h = barH * static_cast<float>(r1 - r0);
         for (size_t i = r0; i <= r1; ++i) h += rowH[i];
-        c->ArrangeCached(Rect{colX[c0], rowY[r0], w, h});
+
+        // Alignment is applied by the PARENT: the Grid owns the cell, so it is the
+        // only one that knows how much room is left over. Stretch (0) keeps the
+        // old behaviour exactly -- the child fills the cell. Left/Center/Right
+        // and Top/Center/Bottom shrink the child to its desired size and slide it
+        // inside the cell. Before this, HorizontalAlignment/VerticalAlignment on a
+        // Grid child were silently ignored: a centered dialog Border or a
+        // right-aligned pill stretched across the whole cell instead.
+        const int hAlign = c->SlotOf("HorizontalAlignment") >= 0
+                               ? c->Get<int>(c->SlotOf("HorizontalAlignment"))
+                               : 0;
+        const int vAlign = c->SlotOf("VerticalAlignment") >= 0
+                               ? c->Get<int>(c->SlotOf("VerticalAlignment"))
+                               : 0;
+        float childW = w;
+        float childH = h;
+        float dx = 0.0f;
+        float dy = 0.0f;
+        if (hAlign != 0 || vAlign != 0) {
+            const Size want = c->DesiredSize();
+            if (hAlign != 0) {
+                childW = std::min(want.w, w);
+                if (hAlign == 2) dx = (w - childW) * 0.5f;
+                else if (hAlign == 3) dx = w - childW;
+            }
+            if (vAlign != 0) {
+                childH = std::min(want.h, h);
+                if (vAlign == 2) dy = (h - childH) * 0.5f;
+                else if (vAlign == 3) dy = h - childH;
+            }
+        }
+        c->ArrangeCached(Rect{colX[c0] + dx, rowY[r0] + dy, childW, childH});
     }
 }
 
