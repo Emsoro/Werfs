@@ -176,6 +176,8 @@ pwsh -File build.ps1 all
 
 CMake 仍然可用（`CMakeLists.txt` 已同步），适合常规开发机；本仓库以 `build.ps1` 为主路径。
 
+CMake 会自动探测 `sccache`（`-DWUI_USE_SCCACHE=OFF` 可关闭）：Ninja / Makefiles 走标准的 `CMAKE_*_COMPILER_LAUNCHER`，Visual Studio 生成器则把 sccache 复制成 `<build>/cl.exe` 并让 MSBuild 通过 `CLToolPath` 使用它（VS 生成器不支持 launcher）。MSVC 的调试信息格式同时切到 `/Z7`（`Embedded`），因为 `/Zi` 的共享 PDB 无法被缓存。查看命中率：`cmake --build <build> --target sccache_stats`。
+
 ### Python 驱动的示例：`basic_py`
 
 ViewModel 用 Python 写，WAML 与渲染引擎仍是 C++。原生扩展 `_wui.pyd` 把 Python 对象的属性注册成 `IPropertySource`、把方法注册成 `ICommand`；exe 只是嵌入式 CPython 启动器。**不携带 Python 运行时**：两个产物都链接 `python3.lib`（稳定 ABI 导入库），运行时从系统安装的 CPython 加载 `python3.dll`，要求机器上装有 Python 3.8+（开发头文件/导入库）。

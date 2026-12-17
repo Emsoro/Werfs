@@ -18,6 +18,62 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# ---------------------------------------------------------------------------
+# Compiler cache (sccache)
+#
+# Auto-detected and optional: a clean build is equally correct without it.
+#   -DWUI_USE_SCCACHE=OFF  opts out entirely.
+#   -DCMAKE_CXX_COMPILER_LAUNCHER=<exe>  already set externally wins with
+#   Ninja/Makefiles; we do not overwrite an explicit choice there.
+#
+# MSVC: force /Z7 (debug info embedded in each .obj) instead of the default
+# /Zi (a shared vc140.pdb). sccache cannot cache the out-of-band PDB and
+# parallel builds would race on it. /Z7 keeps a cached object self-contained.
+#
+# The two generator families need different wiring:
+#   Ninja / Makefiles: CMAKE_<LANG>_COMPILER_LAUNCHER is supported natively.
+#   Visual Studio: it is ignored, so copy sccache into the build tree as
+#   cl.exe (masquerade mode) and point MSBuild's CLToolPath at it. When run as
+#   cl.exe, sccache finds the real cl.exe and proxies the compile.
+# ---------------------------------------------------------------------------
+option(WUI_USE_SCCACHE "Use sccache as a compiler launcher when available" ON)
+if(WUI_USE_SCCACHE)
+    find_program(WUI_SCCACHE_EXECUTABLE NAMES sccache)
+    if(WUI_SCCACHE_EXECUTABLE)
+        if(MSVC)
+            set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "Embedded")
+        endif()
+        if(CMAKE_GENERATOR MATCHES "Ninja|Makefiles")
+            if(NOT CMAKE_C_COMPILER_LAUNCHER)
+                set(CMAKE_C_COMPILER_LAUNCHER "${WUI_SCCACHE_EXECUTABLE}")
+            endif()
+            if(NOT CMAKE_CXX_COMPILER_LAUNCHER)
+                set(CMAKE_CXX_COMPILER_LAUNCHER "${WUI_SCCACHE_EXECUTABLE}")
+            endif()
+            message(STATUS "sccache compiler launcher: ${WUI_SCCACHE_EXECUTABLE}")
+        elseif(CMAKE_GENERATOR MATCHES "Visual Studio")
+            # find_program may return a WinGet shim (a symlink); copy the real
+            # binary so MSBuild gets a standalone cl.exe in the build tree.
+            file(REAL_PATH "${WUI_SCCACHE_EXECUTABLE}" WUI_SCCACHE_REAL)
+            file(COPY_FILE "${WUI_SCCACHE_REAL}" "${CMAKE_BINARY_DIR}/cl.exe"
+                 ONLY_IF_DIFFERENT)
+            set(CMAKE_VS_GLOBALS
+                "CLToolExe=cl.exe"
+                "CLToolPath=${CMAKE_BINARY_DIR}"
+                "TrackFileAccess=false"
+                "UseMultiToolTask=true")
+            message(STATUS "sccache (Visual Studio): ${CMAKE_BINARY_DIR}/cl.exe")
+        else()
+            # Xcode and other generators: best effort via the standard hook.
+            set(CMAKE_C_COMPILER_LAUNCHER "${WUI_SCCACHE_EXECUTABLE}")
+            set(CMAKE_CXX_COMPILER_LAUNCHER "${WUI_SCCACHE_EXECUTABLE}")
+            message(STATUS "sccache compiler launcher: ${WUI_SCCACHE_EXECUTABLE}")
+        endif()
+    else()
+        message(STATUS "sccache not found; building without a compiler cache")
+    endif()
+endif()
+
 if(MSVC)
     add_compile_options(/W4 /permissive- /utf-8 /EHsc /Zc:__cplusplus /Zc:preprocessor)
     add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -264,3 +320,12 @@ add_custom_command(TARGET _wui POST_BUILD
 
 enable_testing()
 add_test(NAME unit COMMAND waml_tests)
+
+# `cmake --build <dir> --target sccache_stats` prints hits/misses without
+# touching any source. Only exists when sccache was actually detected.
+if(WUI_SCCACHE_EXECUTABLE)
+    add_custom_target(sccache_stats
+        COMMAND "${WUI_SCCACHE_EXECUTABLE}" --show-stats
+        COMMENT "Showing sccache statistics"
+        VERBATIM)
+endif()
