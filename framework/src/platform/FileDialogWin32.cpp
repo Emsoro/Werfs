@@ -157,6 +157,21 @@ FileDialogResult CollectResults(IFileOpenDialog* dialog, bool allowMultiple) {
     return result;
 }
 
+// Same collection for a single result, available on IFileDialog so it also
+// works for the save dialog (which does not implement IFileOpenDialog).
+FileDialogResult CollectResults(IFileDialog* dialog) {
+    FileDialogResult result;
+    result.accepted = true;
+
+    ComPtr<IShellItem> item;
+    if (FAILED(dialog->GetResult(item.Put()))) return FileDialogResult{};
+    PWSTR raw = nullptr;
+    if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &raw))) return FileDialogResult{};
+    CoTaskFree holder(raw);
+    result.paths.emplace_back(holder.get());
+    return result;
+}
+
 
 class Win32FileDialogService final : public IFileDialogService {
 public:
@@ -192,7 +207,10 @@ private:
         ComScope com;
         if (!com.Usable()) return FileDialogResult{};
 
-        ComPtr<IFileOpenDialog> dialog;
+        // Both the open and save dialogs implement IFileDialog; the save dialog
+        // does not implement IFileOpenDialog, so asking for the open interface
+        // when creating CLSID_FileSaveDialog fails with E_NOINTERFACE.
+        ComPtr<IFileDialog> dialog;
         const CLSID clsid = save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog;
         if (FAILED(CoCreateInstance(clsid, nullptr, CLSCTX_INPROC_SERVER,
                                     IID_PPV_ARGS(dialog.Put())))) {
@@ -207,12 +225,16 @@ private:
         }
         ConfigureDialog(dialog.Get(), request);
 
-        const HRESULT hr = dialog->Show(nullptr);
-        if (FAILED(hr)) {
-            if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return FileDialogResult{};
-            return FileDialogResult{};
+        // Owning the dialog by the active window keeps it above the app instead of
+        // opening behind it as a free-floating top-level window.
+        const HRESULT hr = dialog->Show(GetActiveWindow());
+        if (FAILED(hr)) return FileDialogResult{};
+
+        ComPtr<IFileOpenDialog> openDialog;
+        if (save || FAILED(dialog->QueryInterface(IID_PPV_ARGS(openDialog.Put())))) {
+            return CollectResults(dialog.Get());
         }
-        return CollectResults(dialog.Get(), !save && request.allowMultiple);
+        return CollectResults(openDialog.Get(), request.allowMultiple);
     }
 };
 
