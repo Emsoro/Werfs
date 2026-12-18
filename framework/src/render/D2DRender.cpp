@@ -67,30 +67,30 @@ DWriteTextService::DWriteTextService() : impl_(std::make_unique<Impl>()) {
 DWriteTextService::~DWriteTextService() = default;
 
 Size DWriteTextService::Measure(const std::wstring& text, float fontSize, int weight,
-                                  const std::wstring& family) {
+                                  const std::wstring& family, bool italic) {
     if (!impl_ || !impl_->factory) {
-        return FakeTextService{}.Measure(text, fontSize, weight, family);
+        return FakeTextService{}.Measure(text, fontSize, weight, family, italic);
     }
     if (text.empty()) return Size{0, fontSize * 1.33f};
     const std::wstring key = text + L"|" + std::to_wstring(static_cast<int>(fontSize)) + L"|" +
-                             std::to_wstring(weight);
+                             std::to_wstring(weight) + (italic ? L"|i" : L"|n");
     auto it = impl_->layouts.find(key);
     if (it == impl_->layouts.end()) {
         if (impl_->layouts.size() > 512) impl_->layouts.clear(); // Simple LRU-ish bound.
         ComPtr<IDWriteTextFormat> format;
         HRESULT hr = impl_->factory->CreateTextFormat(family.empty() ? L"Segoe UI" : family.c_str(), nullptr,
                                                       static_cast<DWRITE_FONT_WEIGHT>(FontWeightToDWrite(weight)),
-                                                      DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                                      italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                                                       fontSize, L"", format.GetAddressOf());
-        if (FAILED(hr)) return FakeTextService{}.Measure(text, fontSize, weight, family);
+        if (FAILED(hr)) return FakeTextService{}.Measure(text, fontSize, weight, family, italic);
         ComPtr<IDWriteTextLayout> layout;
         hr = impl_->factory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()),
                                               format.Get(), 10000.0f, 1000.0f, layout.GetAddressOf());
-        if (FAILED(hr)) return FakeTextService{}.Measure(text, fontSize, weight, family);
+        if (FAILED(hr)) return FakeTextService{}.Measure(text, fontSize, weight, family, italic);
         it = impl_->layouts.emplace(key, layout).first;
     }
     DWRITE_TEXT_METRICS metrics{};
-    if (FAILED(it->second->GetMetrics(&metrics))) return FakeTextService{}.Measure(text, fontSize, weight, family);
+    if (FAILED(it->second->GetMetrics(&metrics))) return FakeTextService{}.Measure(text, fontSize, weight, family, italic);
     return Size{metrics.width, metrics.height};
 }
 
@@ -139,13 +139,14 @@ struct HwndPaintContext::Impl {
     }
 
     IDWriteTextFormat* Format(float fontSize, int weight, const std::wstring& family,
-                              bool noWrap = false) {
+                              bool noWrap = false, bool italic = false) {
         // Family is part of the key: two families at one size are different formats.
         // Wrapping is part of it too: a tab title and a paragraph need different
         // DWrite formats at the same size, or one of them wraps against the other.
         const std::wstring key = std::to_wstring(static_cast<int>(fontSize * 4)) + L"/" +
                                  std::to_wstring(weight) + L"/" + family +
-                                 (noWrap ? L"/nowrap" : L"");
+                                 (noWrap ? L"/nowrap" : L"") +
+                                 (italic ? L"/i" : L"");
         auto it = formats.find(key);
         if (it != formats.end()) return it->second.Get();
         if (!dwrite) return nullptr;
@@ -153,7 +154,7 @@ struct HwndPaintContext::Impl {
         if (FAILED(dwrite->CreateTextFormat(
                 family.empty() ? L"Segoe UI" : family.c_str(), nullptr,
                 static_cast<DWRITE_FONT_WEIGHT>(FontWeightToDWrite(weight)),
-                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fontSize, L"",
+                italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fontSize, L"",
                 format.GetAddressOf()))) {
             return nullptr;
         }
@@ -272,10 +273,10 @@ void HwndPaintContext::DrawBitmap(const Bitmap* bitmap, const Rect& dest, const 
 
 void HwndPaintContext::DrawText(const std::wstring& text, const Rect& r, const Color& c,
                                 float fontSize, int weight, TextAlign align,
-                                const std::wstring& family) {
+                                const std::wstring& family, bool italic) {
     if (!impl_->target || text.empty()) return;
     auto* b = impl_->Brush(impl_->Tint(ResolveColor(c, impl_->palette)));
-    auto* f = impl_->Format(fontSize, weight, family);
+    auto* f = impl_->Format(fontSize, weight, family, false, italic);
     if (!b || !f) return;
     f->SetTextAlignment(align == TextAlign::Center   ? DWRITE_TEXT_ALIGNMENT_CENTER
                         : align == TextAlign::Right ? DWRITE_TEXT_ALIGNMENT_TRAILING
@@ -292,10 +293,10 @@ void HwndPaintContext::DrawText(const std::wstring& text, const Rect& r, const C
 
 void HwndPaintContext::DrawTextSingleLine(const std::wstring& text, const Rect& r, const Color& c,
                                           float fontSize, int weight, TextAlign align,
-                                          const std::wstring& family) {
+                                          const std::wstring& family, bool italic) {
     if (!impl_->target || text.empty()) return;
     auto* b = impl_->Brush(impl_->Tint(ResolveColor(c, impl_->palette)));
-    auto* f = impl_->Format(fontSize, weight, family, true);
+    auto* f = impl_->Format(fontSize, weight, family, true, italic);
     if (!b || !f) return;
     f->SetTextAlignment(align == TextAlign::Center   ? DWRITE_TEXT_ALIGNMENT_CENTER
                         : align == TextAlign::Right ? DWRITE_TEXT_ALIGNMENT_TRAILING
@@ -406,18 +407,20 @@ struct D2DSnapshotRenderer::Impl {
         return inserted->second.Get();
     }
 
-    IDWriteTextFormat* Format(float fontSize, int weight, const std::wstring& family) {
+    IDWriteTextFormat* Format(float fontSize, int weight, const std::wstring& family,
+                              bool italic = false) {
         // The family is part of the key: two families at one size are different formats,
         // and a cache without it would silently draw the first one everywhere.
         const std::wstring key = std::to_wstring(static_cast<int>(fontSize * 4)) + L"/" +
-                                 std::to_wstring(weight) + L"/" + family;
+                                 std::to_wstring(weight) + L"/" + family +
+                                 (italic ? L"/i" : L"");
         auto it = formats.find(key);
         if (it != formats.end()) return it->second.Get();
         ComPtr<IDWriteTextFormat> format;
         if (FAILED(dwrite->CreateTextFormat(
                 family.empty() ? L"Segoe UI" : family.c_str(), nullptr,
                 static_cast<DWRITE_FONT_WEIGHT>(FontWeightToDWrite(weight)),
-                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fontSize, L"",
+                italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fontSize, L"",
                 format.GetAddressOf())))
             return nullptr;
         format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -541,9 +544,10 @@ public:
     }
 
     void DrawText(const std::wstring& text, const Rect& r, const Color& c, float fontSize,
-                  int weight, TextAlign align, const std::wstring& family) override {
+                  int weight, TextAlign align, const std::wstring& family,
+                  bool italic = false) override {
         auto* brush = impl_.Brush(Tint(ResolveColor(c, palette_)));
-        auto* format = impl_.Format(fontSize, weight, family);
+        auto* format = impl_.Format(fontSize, weight, family, italic);
         if (!brush || !format) return;
         format->SetTextAlignment(align == TextAlign::Center   ? DWRITE_TEXT_ALIGNMENT_CENTER
                                  : align == TextAlign::Right ? DWRITE_TEXT_ALIGNMENT_TRAILING

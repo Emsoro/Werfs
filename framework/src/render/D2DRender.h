@@ -27,7 +27,7 @@ public:
     bool Valid() const { return factory_ != nullptr; }
 
     Size Measure(const std::wstring& text, float fontSize, int weight,
-                  const std::wstring& family) override;
+                  const std::wstring& family, bool italic = false) override;
     float LineHeight(float fontSize, const std::wstring& family) override;
 
     struct Impl;
@@ -83,10 +83,11 @@ public:
     void DrawLine(const Point& a, const Point& b, const Color& c, float width) override;
     void DrawBitmap(const Bitmap* bitmap, const Rect& dest, const Rect* clip) override;
     void DrawText(const std::wstring& text, const Rect& r, const Color& c, float fontSize,
-                  int weight, TextAlign align, const std::wstring& family) override;
+                  int weight, TextAlign align, const std::wstring& family,
+                  bool italic = false) override;
     void DrawTextSingleLine(const std::wstring& text, const Rect& r, const Color& c,
                             float fontSize, int weight, TextAlign align,
-                            const std::wstring& family) override;
+                            const std::wstring& family, bool italic = false) override;
     void PushClip(const Rect& r) override;
     void PopClip() override;
     void PushOpacity(float multiplier) override;

@@ -203,7 +203,7 @@ public:
     // rewritten for a feature almost none of them use -- and so that adding another font
     // attribute later does not mean touching them again.
     virtual Size Measure(const std::wstring& text, float fontSize, int weight,
-                         const std::wstring& family = L"") = 0;
+                         const std::wstring& family = L"", bool italic = false) = 0;
     virtual float LineHeight(float fontSize, const std::wstring& family = L"") = 0;
 };
 
@@ -282,14 +282,15 @@ public:
     virtual void DrawBitmap(const Bitmap* bitmap, const Rect& dest,
                             const Rect* clip = nullptr) = 0;
     virtual void DrawText(const std::wstring& text, const Rect& r, const Color& c, float fontSize,
-                          int weight, TextAlign align, const std::wstring& family = L"") = 0;
+                          int weight, TextAlign align, const std::wstring& family = L"",
+                          bool italic = false) = 0;
     // Single-line variant for chrome that must never wrap (tab titles, badges).
     // Backends that wrap text by default override this; the default keeps every
     // other PaintCtx implementation source-compatible.
     virtual void DrawTextSingleLine(const std::wstring& text, const Rect& r, const Color& c,
                                     float fontSize, int weight, TextAlign align,
-                                    const std::wstring& family = L"") {
-        DrawText(text, r, c, fontSize, weight, align, family);
+                                    const std::wstring& family = L"", bool italic = false) {
+        DrawText(text, r, c, fontSize, weight, align, family, italic);
     }
     virtual void PushClip(const Rect& r) = 0;
     virtual void PopClip() = 0;

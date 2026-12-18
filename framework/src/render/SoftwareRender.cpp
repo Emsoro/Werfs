@@ -94,20 +94,22 @@ void RecordingPaintContext::DrawLine(const Point& a, const Point& b, const Color
 
 void RecordingPaintContext::DrawText(const std::wstring& text, const Rect& r, const Color& c,
                                  float fontSize, int weight, TextAlign align,
-                                 const std::wstring& family) {
+                                 const std::wstring& family, bool italic) {
     const std::string fontPart = family.empty() ? std::string() : (" font=" + WideToUtf8(family));
     text_ += "text \"" + WideToUtf8(text) + "\" " + RectText(MapRect(transforms_, r)) +
              " size=" + Num(fontSize) +
              " weight=" + std::to_string(weight) + " align=" + std::to_string(static_cast<int>(align)) +
-             fontPart + " " + ColorText(TintColor(opacities_, c)) + "\n";
+             fontPart + (italic ? " italic=1" : "") + " " +
+             ColorText(TintColor(opacities_, c)) + "\n";
     ++ops_;
 }
 
 void RecordingPaintContext::DrawTextSingleLine(const std::wstring& text, const Rect& r,
                                                const Color& c, float fontSize, int weight,
-                                               TextAlign align, const std::wstring& family) {
+                                               TextAlign align, const std::wstring& family,
+                                               bool italic) {
     ++singleLineTexts_;
-    DrawText(text, r, c, fontSize, weight, align, family);
+    DrawText(text, r, c, fontSize, weight, align, family, italic);
 }
 
 void RecordingPaintContext::PushClip(const Rect& r) {
@@ -276,7 +278,8 @@ void RasterPaintContext::DrawLine(const Point& a, const Point& b, const Color& c
 }
 
 void RasterPaintContext::DrawText(const std::wstring& text, const Rect& in, const Color& c,
-                                  float fontSize, int, TextAlign align, const std::wstring&) {
+                                  float fontSize, int, TextAlign align, const std::wstring&,
+                                  bool italic) {
     const Rect r = MapRect(transforms_, in);
     const Color tint = TintColor(opacities_, c);
     const float advance = fontSize * 0.55f;
@@ -286,7 +289,11 @@ void RasterPaintContext::DrawText(const std::wstring& text, const Rect& in, cons
     else if (align == TextAlign::Right) x = r.x + r.w - total;
     for (size_t i = 0; i < text.size(); ++i) {
         if (text[i] == L' ') continue;
-        target_.FillRectF(Rect{x + static_cast<float>(i) * advance, r.y + (r.h - fontSize) * 0.5f,
+        // No shear in the software rasterizer: drift successive glyphs to the
+        // right to suggest an italic face without changing text metrics.
+        const float slant = italic ? static_cast<float>(i) * fontSize * 0.08f : 0.0f;
+        target_.FillRectF(Rect{x + static_cast<float>(i) * advance + slant,
+                               r.y + (r.h - fontSize) * 0.5f,
                                advance * 0.7f, fontSize * 0.8f},
                           tint);
     }
@@ -310,7 +317,7 @@ void RasterPaintContext::PopTransform() {
 // FakeTextService
 // ---------------------------------------------------------------------------
 Size FakeTextService::Measure(const std::wstring& text, float fontSize, int weight,
-                              const std::wstring& family) {
+                              const std::wstring& family, bool) {
     // CJK glyphs are twice as wide as Latin ones; this keeps layout tests
     // meaningful without pulling in DWrite.
     float units = 0;
