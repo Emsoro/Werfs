@@ -2449,6 +2449,134 @@ TEST("grid: child alignment places the child inside its cell") {
     CHECK(kids[1]->Bounds().h == 20.0f);
 }
 
+TEST("grid: star row desired size follows content and arrange fills") {
+    DiagnosticBag bag;
+    auto doc = CompileWaml(
+        "<Page><Grid RowDefinitions=\"40,*\">"
+        "<Border Grid.Row=\"0\"/>"
+        "<Border Grid.Row=\"1\" Height=\"30\"/>"
+        "</Grid></Page>",
+        ParseOptions{"grid-star-desired.waml"}, bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    auto* grid = dynamic_cast<Grid*>(root->Children()[0].get());
+    CHECK(grid != nullptr);
+    if (!grid) return;
+    grid->ForceLayout(Size{400, 300});
+    // Desired height is the content (40 + 30), not the full 300 available.
+    CHECK(grid->DesiredSize().h == 70.0f);
+    // Arrange still stretches the Star track over the remaining height.
+    const auto& rows = grid->RowOffsets();
+    CHECK(rows.size() == 2);
+    CHECK(rows[0] == 40.0f);
+    CHECK(rows[1] == 260.0f);
+    auto& kids = root->Children()[0]->Children();
+    CHECK(kids.size() == 2);
+    CHECK(kids[1]->Bounds().y == 40.0f);
+}
+
+TEST("grid: star columns desired size follows content") {
+    DiagnosticBag bag;
+    auto doc = CompileWaml(
+        "<Page><Grid ColumnDefinitions=\"1*,1*\">"
+        "<Border Grid.Column=\"0\" Width=\"50\"/>"
+        "<Border Grid.Column=\"1\" Width=\"70\"/>"
+        "</Grid></Page>",
+        ParseOptions{"grid-star-cols-desired.waml"}, bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    auto* grid = dynamic_cast<Grid*>(root->Children()[0].get());
+    CHECK(grid != nullptr);
+    if (!grid) return;
+    grid->ForceLayout(Size{400, 300});
+    // Content is 50 + 70 wide; the columns still split the 400 on arrange.
+    CHECK(grid->DesiredSize().w == 120.0f);
+    CHECK(grid->ColumnOffsets().size() == 2);
+    CHECK(grid->ColumnOffsets()[0] == 200.0f);
+    CHECK(grid->ColumnOffsets()[1] == 200.0f);
+}
+
+TEST("grid: child spanning Auto and Star keeps the Auto row tight") {
+    DiagnosticBag bag;
+    auto doc = CompileWaml(
+        "<Page><Grid RowDefinitions=\"38,Auto,*\">"
+        "<Border Grid.Row=\"0\" Height=\"38\"/>"
+        "<Border Grid.Row=\"1\" Height=\"44\"/>"
+        "<Grid Grid.Row=\"1\" Grid.RowSpan=\"2\" RowDefinitions=\"*\" ColumnDefinitions=\"*\">"
+        "<Border Background=\"#66000000\"/>"
+        "<Border Width=\"200\" Height=\"120\""
+        " HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\"/>"
+        "</Grid>"
+        "</Grid></Page>",
+        ParseOptions{"grid-span-overlay.waml"}, bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    auto* grid = dynamic_cast<Grid*>(root->Children()[0].get());
+    CHECK(grid != nullptr);
+    if (!grid) return;
+    grid->ForceLayout(Size{800, 600});
+    const auto& rows = grid->RowOffsets();
+    CHECK(rows.size() == 3);
+    // The Auto toolbar row stays at its own content height (44), not half the
+    // window; the Star row takes the rest.
+    CHECK(rows[0] == 38.0f);
+    CHECK(rows[1] == 44.0f);
+    CHECK(rows[2] == 518.0f);
+    // Desired height is content-based: 38 + 44 + (120 - 44) = 158.
+    CHECK(grid->DesiredSize().h == 158.0f);
+    auto& kids = root->Children()[0]->Children();
+    CHECK(kids.size() == 3);
+    auto* overlay = dynamic_cast<Grid*>(kids[2].get());
+    CHECK(overlay != nullptr);
+    if (!overlay) return;
+    // The overlay spans the toolbar and content rows (y = 38, h = 562); its
+    // mask fills that area and the card is centered inside it.
+    CHECK(overlay->Bounds().y == 38.0f);
+    CHECK(overlay->Bounds().h == 562.0f);
+    auto& inner = overlay->Children();
+    CHECK(inner.size() == 2);
+    CHECK(inner[0]->Bounds().h == 562.0f);
+    CHECK(inner[1]->Bounds().x == 300.0f);
+    CHECK(inner[1]->Bounds().y == 259.0f);
+    CHECK(inner[1]->Bounds().w == 200.0f);
+    CHECK(inner[1]->Bounds().h == 120.0f);
+}
+
+TEST("border: explicit width constrains wrapped text measure") {
+    InstallText();
+    DiagnosticBag bag;
+    std::string words;
+    for (int i = 0; i < 40; ++i) words += (i ? " word" : "word");
+    auto doc = CompileWaml(
+        "<Page><Grid RowDefinitions=\"*\" ColumnDefinitions=\"*\">"
+        "<Border Width=\"440\" Padding=\"20\" HorizontalAlignment=\"Center\""
+        " VerticalAlignment=\"Center\">"
+        "<StackPanel><TextBlock Text=\"" + words + "\" FontSize=\"12\""
+        " TextWrapping=\"Wrap\"/></StackPanel>"
+        "</Border></Grid></Page>",
+        ParseOptions{"border-explicit-width-wrap.waml"}, bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{800, 600});
+    auto& gridKids = root->Children()[0]->Children();
+    CHECK(gridKids.size() == 1);
+    if (gridKids.size() != 1) return;
+    Widget* card = gridKids[0].get();
+    // 440 wide with 20 padding leaves 400 for the text: 40 words at 6.6 px per
+    // glyph wrap to four lines (12 per line), so the card must be tall enough
+    // to hold them. Measuring the child against the whole 800px cell produced a
+    // one-line height and squeezed the wrapped text inside the clamped card.
+    const float lineH = 12.0f * 1.33f;
+    CHECK_NEAR(card->Bounds().w, 440.0f, 0.01);
+    CHECK_NEAR(card->Bounds().h, lineH * 4 + 40.0f, 0.01);
+    CHECK_NEAR(card->Bounds().x, 180.0f, 0.01);
+    CHECK_NEAR(card->Bounds().y, (600.0f - (lineH * 4 + 40.0f)) * 0.5f, 0.01);
+}
+
 TEST("wrappanel: wraps to a second line when out of room") {
     DiagnosticBag bag;
     auto doc = CompileWaml(

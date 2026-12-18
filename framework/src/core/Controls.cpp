@@ -445,7 +445,22 @@ Size Border::Measure(const Size& available) {
     const Thickness border = Get<Thickness>(SlotOf("BorderThickness"));
     const float chromeH = margin.H() + pad.H() + border.H();
     const float chromeV = margin.V() + pad.V() + border.V();
-    const Size inner{std::max(0.0f, available.w - chromeH), std::max(0.0f, available.h - chromeV)};
+    // An explicit Width/Height (or Max*) bounds the CONTENT too, not just our own
+    // desired size. Measuring the child against the whole cell let a wrapped
+    // TextBlock inside `Border Width="440"` lay out as one long line; the border
+    // then clamped to 440 while the text kept the one-line height, so the wrapped
+    // text was squeezed into a card that was too short.
+    float outerW = available.w;
+    float outerH = available.h;
+    const int sW = SlotOf("Width");
+    if (sW >= 0 && Get<float>(sW) > 0) outerW = Get<float>(sW) + margin.H();
+    const int sH = SlotOf("Height");
+    if (sH >= 0 && Get<float>(sH) > 0) outerH = Get<float>(sH) + margin.V();
+    const int sMaxW = SlotOf("MaxWidth");
+    if (sMaxW >= 0 && Get<float>(sMaxW) > 0) outerW = std::min(outerW, Get<float>(sMaxW));
+    const int sMaxH = SlotOf("MaxHeight");
+    if (sMaxH >= 0 && Get<float>(sMaxH) > 0) outerH = std::min(outerH, Get<float>(sMaxH));
+    const Size inner{std::max(0.0f, outerW - chromeH), std::max(0.0f, outerH - chromeV)};
     float w = 0;
     float h = 0;
     for (auto& c : LayoutChildren()) {
@@ -2083,9 +2098,13 @@ Size Grid::Measure(const Size& available) {
     const float totalRowSpacing = barH * (nRows > 1 ? static_cast<float>(nRows - 1) : 0.0f);
 
     // Pass 1: Auto tracks take the max desired extent of the children in them;
-    // Star and Fixed tracks start from their fixed part.
+    // Star tracks record the content extent of their children as well, so the
+    // Grid's DesiredSize reflects its content (like WPF) instead of claiming
+    // all of the available space whenever any track is starred.
     std::vector<float> colWidths(nCols, 0.0f);
     std::vector<float> rowHeights(nRows, 0.0f);
+    std::vector<float> starDesiredW(nCols, 0.0f);
+    std::vector<float> starDesiredH(nRows, 0.0f);
     float fixedW = 0;
     float starWeightW = 0;
     for (size_t i = 0; i < nCols; ++i) {
@@ -2154,18 +2173,72 @@ Size Grid::Measure(const Size& available) {
         const Size want = c->MeasureCached(Size{hasAuto ? 1.0e6f : std::max(0.0f, cw),
                                           std::max(0.0f, ch)});
 
+        // Track sizing from the child's desired size.
+        //
         // Auto tracks grow to the child's desired size, divided across the
         // tracks it spans (a spanning child does not get its whole width in
-        // each track).
+        // each track). A child that also spans a Star track does not grow the
+        // Auto tracks: the Star track absorbs the remainder instead. Before
+        // this, an overlay spanning an Auto toolbar row and the Star content
+        // row inflated the toolbar row to half of the (infinite) measure
+        // constraint, pushing the dialog off screen and clipping it.
+        //
+        // Star tracks keep a content-based desired extent so DesiredSize is
+        // meaningful (a Grid with "*" rows inside an Auto row or a centered
+        // Border used to report the whole window height). Arrange still
+        // distributes the final rect across the Star tracks.
         const float spanCols = static_cast<float>(c1 - c0 + 1);
         const float spanRows = static_cast<float>(r1 - r0 + 1);
-        for (size_t i = c0; i <= c1; ++i) {
-            if (columns_[i].kind == GridLength::Kind::Auto)
-                colWidths[i] = std::max(colWidths[i], std::ceil(want.w / spanCols));
+        bool spanStarCol = false;
+        bool spanStarRow = false;
+        for (size_t i = c0; i <= c1; ++i)
+            if (columns_[i].kind == GridLength::Kind::Star) spanStarCol = true;
+        for (size_t i = r0; i <= r1; ++i)
+            if (rows_[i].kind == GridLength::Kind::Star) spanStarRow = true;
+
+        if (!spanStarCol) {
+            for (size_t i = c0; i <= c1; ++i) {
+                if (columns_[i].kind == GridLength::Kind::Auto)
+                    colWidths[i] = std::max(colWidths[i], std::ceil(want.w / spanCols));
+            }
+        } else {
+            float taken = 0;
+            float starWeight = 0;
+            for (size_t i = c0; i <= c1; ++i) {
+                if (columns_[i].kind == GridLength::Kind::Fixed) taken += columns_[i].value;
+                else if (columns_[i].kind == GridLength::Kind::Auto) taken += colWidths[i];
+                else starWeight += columns_[i].value;
+            }
+            const float remaining = std::max(0.0f, want.w - taken);
+            if (starWeight > 0) {
+                for (size_t i = c0; i <= c1; ++i) {
+                    if (columns_[i].kind == GridLength::Kind::Star)
+                        starDesiredW[i] = std::max(starDesiredW[i],
+                            std::ceil(remaining * (columns_[i].value / starWeight)));
+                }
+            }
         }
-        for (size_t i = r0; i <= r1; ++i) {
-            if (rows_[i].kind == GridLength::Kind::Auto)
-                rowHeights[i] = std::max(rowHeights[i], std::ceil(want.h / spanRows));
+        if (!spanStarRow) {
+            for (size_t i = r0; i <= r1; ++i) {
+                if (rows_[i].kind == GridLength::Kind::Auto)
+                    rowHeights[i] = std::max(rowHeights[i], std::ceil(want.h / spanRows));
+            }
+        } else {
+            float taken = 0;
+            float starWeight = 0;
+            for (size_t i = r0; i <= r1; ++i) {
+                if (rows_[i].kind == GridLength::Kind::Fixed) taken += rows_[i].value;
+                else if (rows_[i].kind == GridLength::Kind::Auto) taken += rowHeights[i];
+                else starWeight += rows_[i].value;
+            }
+            const float remaining = std::max(0.0f, want.h - taken);
+            if (starWeight > 0) {
+                for (size_t i = r0; i <= r1; ++i) {
+                    if (rows_[i].kind == GridLength::Kind::Star)
+                        starDesiredH[i] = std::max(starDesiredH[i],
+                            std::ceil(remaining * (rows_[i].value / starWeight)));
+                }
+            }
         }
     }
 
@@ -2175,7 +2248,6 @@ Size Grid::Measure(const Size& available) {
         if (columns_[i].kind == GridLength::Kind::Auto) autoW += colWidths[i];
     const float starSpaceW = std::max(0.0f, availW - fixedW - autoW - totalColSpacing);
     colOffsets_.assign(nCols, 0.0f);
-    float totalW = totalColSpacing;
     for (size_t i = 0; i < nCols; ++i) {
         float w = 0;
         switch (columns_[i].kind) {
@@ -2186,7 +2258,6 @@ Size Grid::Measure(const Size& available) {
                 break;
         }
         colOffsets_[i] = w;
-        totalW += w;
     }
 
     float autoH = 0;
@@ -2194,7 +2265,6 @@ Size Grid::Measure(const Size& available) {
         if (rows_[i].kind == GridLength::Kind::Auto) autoH += rowHeights[i];
     const float starSpaceH = std::max(0.0f, availH - fixedH - autoH - totalRowSpacing);
     rowOffsets_.assign(nRows, 0.0f);
-    float totalH = totalRowSpacing;
     for (size_t i = 0; i < nRows; ++i) {
         float h = 0;
         switch (rows_[i].kind) {
@@ -2205,10 +2275,25 @@ Size Grid::Measure(const Size& available) {
                 break;
         }
         rowOffsets_[i] = h;
-        totalH += h;
     }
 
-    desired_ = Size{totalW + margin.H() + pad.H(), totalH + margin.V() + pad.V()};
+    // Desired size uses the content-based Star extents, not the space the
+    // Star tracks would like to claim in Arrange: a Grid should ask for what
+    // its content needs and stretch to fill when its parent hands it more.
+    float starWishW = 0;
+    for (size_t i = 0; i < nCols; ++i) {
+        if (columns_[i].kind != GridLength::Kind::Star) continue;
+        const float share = starWeightW > 0 ? starSpaceW * (columns_[i].value / starWeightW) : 0;
+        starWishW += std::min(starDesiredW[i], share);
+    }
+    float starWishH = 0;
+    for (size_t i = 0; i < nRows; ++i) {
+        if (rows_[i].kind != GridLength::Kind::Star) continue;
+        const float share = starWeightH > 0 ? starSpaceH * (rows_[i].value / starWeightH) : 0;
+        starWishH += std::min(starDesiredH[i], share);
+    }
+    desired_ = Size{fixedW + autoW + starWishW + totalColSpacing + margin.H() + pad.H(),
+                    fixedH + autoH + starWishH + totalRowSpacing + margin.V() + pad.V()};
     ApplySizeConstraints();
     return desired_;
 }
