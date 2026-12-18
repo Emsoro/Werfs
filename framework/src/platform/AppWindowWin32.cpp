@@ -143,6 +143,11 @@ struct AppWindow::Impl final : IImeHost {
     HWND hwnd = nullptr;
     void* instance = nullptr;
     int showCommand = SW_SHOWNORMAL;
+    // True while a saved placement is being applied: the SetWindowPos that moves
+    // the window to a different-DPI monitor triggers WM_DPICHANGED with a
+    // suggested rect scaled by the DPI ratio (doubling a 100%->200% restore).
+    // The saved physical rect already has the right size, so skip that suggestion.
+    bool restoringPlacement = false;
     // Icons loaded for the window class. A class icon is not what the taskbar reads
     // on every shell version, so they are re-sent as WM_SETICON once the HWND
     // exists.
@@ -627,19 +632,26 @@ void AppWindow::Impl::EnsureTarget() {
     GetClientRect(hwnd, &rc);
     const D2D1_SIZE_U size = D2D1::SizeU(static_cast<UINT32>(rc.right - rc.left),
                                          static_cast<UINT32>(rc.bottom - rc.top));
-    // dpi 0 lets D2D use the system DPI, so one DIP is drawn as `scale` pixels.
-    // Layout and hit testing stay in DIPs; input coordinates are divided by
-    // `scale` on the way in. Mixing these made the UI look unresponsive at 200%.
+    // A per-monitor-aware process keeps GetDpiForSystem() at the PRIMARY monitor's
+    // DPI. Creating the HWND target with DPI 0 would then draw one DIP as one
+    // physical pixel on a 200% secondary monitor, leaving the UI in the top-left
+    // quarter of the window. Seed both the target and the DIP scale from the DPI
+    // of the monitor that actually owns the window.
+    const UINT dpi = GetDpiForWindow(hwnd);
+    const float targetDpi = dpi > 0 ? static_cast<float>(dpi) : scale * 96.0f;
+    if (dpi > 0) scale = targetDpi / 96.0f;
     d2d->CreateHwndRenderTarget(D2D1::RenderTargetProperties(),
                                 D2D1::HwndRenderTargetProperties(hwnd, size),
                                 target.GetAddressOf());
     if (target) {
+        target->SetDpi(targetDpi, targetDpi);
         // Line segments and curves antialias as geometry; icons and vector borders
         // come out smoother.
         target->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         // Attaching the target also drops every cached brush and text format: they
         // were created BY the old target and a lost device invalidates them.
         paint.Attach(target.Get(), dwrite.Get());
+        paint.SetDpi(targetDpi);
     }
 }
 
@@ -758,6 +770,8 @@ bool AppWindow::RenderFrame() {
 int AppWindow::Run() {
     if (!impl_ || !impl_->hwnd) return 1;
     Show();
+    // If the restored monitor has the same DPI no WM_DPICHANGED arrived above.
+    impl_->restoringPlacement = false;
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg);
@@ -816,6 +830,7 @@ bool AppWindow::Impl::LoadPlacementFile() {
     const RECT candidate{static_cast<LONG>(x), static_cast<LONG>(y),
                          static_cast<LONG>(x + w), static_cast<LONG>(y + h)};
     if (!RectIsReachable(candidate)) return false;
+    restoringPlacement = true;
     SetWindowPos(hwnd, nullptr, candidate.left, candidate.top, static_cast<int>(w),
                  static_cast<int>(h), SWP_NOZORDER | SWP_NOACTIVATE);
     if (maximized) showCommand = SW_SHOWMAXIMIZED;
@@ -1009,9 +1024,15 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
 
     case WM_DPICHANGED: {
         // DIP layout stays; only the scale factor and the render target change.
-        scale = static_cast<float>(HIWORD(wp)) / 96.0f;
+        const UINT dpi = HIWORD(wp);
+        scale = static_cast<float>(dpi) / 96.0f;
         const RECT* suggested = reinterpret_cast<const RECT*>(lp);
-        if (suggested) {
+        // The suggested rect is for the RESTORED state. Applying it to a maximized
+        // window clears WS_MAXIMIZE, so let WM_GETMINMAXINFO size the maximised
+        // window on its new monitor instead of moving it here.
+        const bool keepRestoredRect = restoringPlacement;
+        restoringPlacement = false;
+        if (suggested && !IsZoomed(hwnd) && !keepRestoredRect) {
             SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
                          suggested->right - suggested->left,
                          suggested->bottom - suggested->top,
@@ -1020,7 +1041,7 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
         if (target) {
             // SetDpi also drops the cached text formats: they are sized in DIPs and
             // the target now maps DIPs to a different number of pixels.
-            paint.SetDpi(static_cast<float>(HIWORD(wp)));
+            paint.SetDpi(static_cast<float>(dpi));
         }
         if (root) root->Invalidate(AffectsMeasure | AffectsRender);
         MarkDirtyAll();
@@ -1103,12 +1124,23 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
         auto* info = reinterpret_cast<MINMAXINFO*>(lp);
         MONITORINFO monitor{};
         monitor.cbSize = sizeof(monitor);
-        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        MONITORINFO primary{};
+        primary.cbSize = sizeof(primary);
+        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor) &&
+            GetMonitorInfoW(MonitorFromWindow(nullptr, MONITOR_DEFAULTTOPRIMARY), &primary)) {
             // Maximise to the WORK AREA exactly. NCCALCSIZE turns that window rect
             // back into a matching client, so the page ends flush with the taskbar
             // instead of a frame's width short of it.
-            info->ptMaxPosition.x = monitor.rcWork.left;
-            info->ptMaxPosition.y = monitor.rcWork.top;
+            //
+            // ptMaxPosition is interpreted RELATIVE TO THE PRIMARY MONITOR and the
+            // window manager maps it onto the owning monitor. Passing the target
+            // monitor's absolute work-area origin double-counts that offset: with
+            // a 1920x1080 primary and a 4K/200% monitor to its right, the old code
+            // produced a 5760x2274 rect starting at (3840,188) -- off screen.
+            // Express the target work-area origin as an offset inside its own
+            // monitor, then anchor it to the primary monitor's origin.
+            info->ptMaxPosition.x = primary.rcMonitor.left + monitor.rcWork.left - monitor.rcMonitor.left;
+            info->ptMaxPosition.y = primary.rcMonitor.top + monitor.rcWork.top - monitor.rcMonitor.top;
             info->ptMaxSize.x = monitor.rcWork.right - monitor.rcWork.left;
             info->ptMaxSize.y = monitor.rcWork.bottom - monitor.rcWork.top;
             info->ptMaxTrackSize = info->ptMaxSize;
