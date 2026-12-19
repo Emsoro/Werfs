@@ -1186,6 +1186,15 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
         return true;
     }
 
+    case WM_APP + 0x51: {
+        // PentPdf's XLSX background indexer posts this after swapping in a
+        // completed index. Marking dirty requests a frame tick, whose onFrame
+        // hook consumes the index and updates page-count bindings before paint.
+        MarkDirtyAll();
+        out = 0;
+        return true;
+    }
+
     case WM_MOUSEMOVE: {
         const int x = GET_X_LPARAM(lp);
         const int y = GET_Y_LPARAM(lp);
