@@ -430,6 +430,16 @@ std::vector<std::string> SuggestNames(const std::string& input, const std::vecto
 }
 
 int FontWeightToDWrite(int w) {
+    // Text spans (DOCX/XLSX/EPUB) carry CSS-style numeric weights such as
+    // 400/700, while WUI controls use the small symbolic enum below. Without
+    // this branch every span with weight 700 fell through to 400 and rendered
+    // regular even though the document asked for bold.
+    if (w >= 100) {
+        if (w >= 700) return 700;
+        if (w >= 600) return 600;
+        if (w >= 500) return 500;
+        return 400;
+    }
     switch (w) {
     case WeightMedium: return 500;
     case WeightSemiBold: return 600;
