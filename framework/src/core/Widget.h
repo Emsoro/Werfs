@@ -12,6 +12,13 @@
 
 namespace wui {
 
+enum class PointerCursor {
+    Default,
+    HorizontalResize,
+    VerticalResize,
+    Hand,
+};
+
 class ITextService;
 // Owns the runtime state of <Trigger> for one widget (see waml/StyleTriggers.h).
 // Forward-declared at namespace scope so Widget can hold a shared_ptr to it without
@@ -151,6 +158,8 @@ public:
     virtual Widget* HitTest(const Point& p); // p in this widget's local space
     virtual void OnPointerEnter();
     virtual void OnPointerLeave();
+    virtual PointerCursor Cursor() const { return PointerCursor::Default; }
+    virtual PointerCursor CursorAt(const Point&) const { return Cursor(); }
     virtual void OnPointerDown(const Point& local);
     virtual void OnPointerUp(const Point& local);
     virtual void OnPointerMove(const Point& local);

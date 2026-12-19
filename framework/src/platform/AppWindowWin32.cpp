@@ -235,6 +235,7 @@ struct AppWindow::Impl final : IImeHost {
     void EnsureTarget();
     void RequestFrame();
     void StopFrame();
+    void ApplyCursor();
     void EnsureDirtyTiles();
     void MarkDirtyAll();
     void MarkDirtyRectPx(int x, int y, int w, int h);
@@ -280,6 +281,45 @@ void AppWindow::Impl::StopFrame() {
     if (!hwnd || !frameTimerActive) return;
     KillTimer(hwnd, kFrameTimer);
     frameTimerActive = false;
+}
+
+void AppWindow::Impl::ApplyCursor() {
+    if (!hwnd) return;
+    HCURSOR cursor = LoadCursorW(nullptr, IDC_ARROW);
+    if (!CurrentOverlay()) {
+        Widget* target = nullptr;
+        if (WidgetPtr pressedWidget = pressed.lock()) {
+            target = pressedWidget.get();
+        } else {
+            POINT pt{};
+            if (GetCursorPos(&pt)) {
+                ScreenToClient(hwnd, &pt);
+                target = Hit(pt.x, pt.y);
+            }
+        }
+        if (target) {
+            PointerCursor shape = target->Cursor();
+            POINT pt{};
+            if (GetCursorPos(&pt)) {
+                ScreenToClient(hwnd, &pt);
+                shape = target->CursorAt(target->ToLocal(LocalPoint(pt.x, pt.y)));
+            }
+            switch (shape) {
+            case PointerCursor::HorizontalResize:
+                cursor = LoadCursorW(nullptr, IDC_SIZEWE);
+                break;
+            case PointerCursor::VerticalResize:
+                cursor = LoadCursorW(nullptr, IDC_SIZENS);
+                break;
+            case PointerCursor::Hand:
+                cursor = LoadCursorW(nullptr, IDC_HAND);
+                break;
+            default:
+                break;
+            }
+        }
+    }
+    ::SetCursor(cursor);
 }
 
 void AppWindow::Impl::EnsureDirtyTiles() {
@@ -1231,6 +1271,14 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
         UpdateHover(nullptr, 0, 0);
         out = 0;
         return true;
+
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            ApplyCursor();
+            out = TRUE;
+            return true;
+        }
+        return false;
 
     case WM_NCMOUSEMOVE:
         // A borderless window's drag strip is NON-CLIENT, so moving from a caption
