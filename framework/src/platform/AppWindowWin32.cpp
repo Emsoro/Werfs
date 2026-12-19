@@ -225,7 +225,7 @@ struct AppWindow::Impl final : IImeHost {
         void OnSourceChanged(const Value& value) override;
     } themeObserver;
 
-    WidgetPtr ImeFocus() override { return focused.lock(); }
+    WidgetPtr ImeFocus() override { return KeyboardTarget(); }
 
     float Dip(int pixels) const { return static_cast<float>(pixels) / scale; }
     int Pixels(float dip) const { return static_cast<int>(dip * scale + 0.5f); }
@@ -252,6 +252,7 @@ struct AppWindow::Impl final : IImeHost {
     void UpdateHover(Widget* next, int x, int y);
     void SetFocusTo(Widget* next);
     OverlayLayer* CurrentOverlay();
+    WidgetPtr KeyboardTarget();
     void PrepareOverlay(OverlayLayer* layer);
     Point LocalPoint(int sx, int sy) const { return Point{Dip(sx), Dip(sy)}; }
     Widget* Hit(int x, int y);
@@ -873,6 +874,13 @@ OverlayLayer* AppWindow::Impl::CurrentOverlay() {
     return layer;
 }
 
+WidgetPtr AppWindow::Impl::KeyboardTarget() {
+    if (OverlayLayer* layer = CurrentOverlay()) {
+        if (WidgetPtr focus = layer->FocusWidget()) return focus;
+    }
+    return focused.lock();
+}
+
 // The overlay must be told the window size before it can decide whether it fits;
 // a menu anchored near the right edge flips left only if it knows the width.
 void AppWindow::Impl::PrepareOverlay(OverlayLayer* layer) {
@@ -1366,6 +1374,10 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
             return true;
         }
         if (OverlayLayer* layer = CurrentOverlay()) {
+            if (WidgetPtr focus = layer->FocusWidget();
+                focus && focus->Composing()) {
+                return false; // the IME owns Enter/letters while composing
+            }
             if (layer->OnKeyDown(static_cast<int>(wp), modifiers)) {
                 MarkDirtyAll();
                 out = 0;
@@ -1404,9 +1416,9 @@ bool AppWindow::Impl::HandleMessage(HWND wnd, UINT msg, WPARAM wp, LPARAM lp, LR
         // not here. If a composition is in progress this key belongs to the IME and
         // must not also be inserted as a literal, or "zhong" would appear as letters
         // next to the candidate.
-        WidgetPtr focusedNow = focused.lock();
-        if (focusedNow && !focusedNow->Composing()) {
-            if (focusedNow->OnChar(static_cast<wchar_t>(wp))) {
+        WidgetPtr charTarget = KeyboardTarget();
+        if (charTarget && !charTarget->Composing()) {
+            if (charTarget->OnChar(static_cast<wchar_t>(wp))) {
                 MarkDirtyAll();
                 out = 0;
                 return true;

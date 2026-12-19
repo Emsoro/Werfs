@@ -335,6 +335,11 @@ public:
     // The hosted widget tree, when this layer has one. Used by a control that
     // needs to keep a list's visual selection in sync with its own highlight.
     virtual Widget* Content() { return nullptr; }
+    // Widget that receives text, clipboard shortcuts and IME composition while
+    // this layer is open. Custom overlays with an editable field return it here;
+    // the host then routes WM_CHAR / WM_IME_* to the real control instead of the
+    // widget that happened to be focused before the overlay opened.
+    virtual WidgetPtr FocusWidget() { return nullptr; }
     // Visible name for accessibility. Layers that only paint rows (menus,
     // dialogs, tooltips) have no widget tree, but still need a readable top-level
     // node when the overlay replaces the document in the semantic tree.
