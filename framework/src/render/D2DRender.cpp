@@ -36,6 +36,27 @@ struct ComScope {
         if (SUCCEEDED(hr)) CoUninitialize();
     }
 };
+
+// Native antialiased polygon fill shared by the D2D paint contexts.
+void FillPolygonD2D(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
+                    const Point* pts, size_t count) {
+    if (!target || !brush || !pts || count < 3) return;
+    ComPtr<ID2D1Factory> factory;
+    target->GetFactory(factory.GetAddressOf());
+    if (!factory) return;
+    ComPtr<ID2D1PathGeometry> geometry;
+    if (FAILED(factory->CreatePathGeometry(geometry.GetAddressOf()))) return;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(geometry->Open(sink.GetAddressOf()))) return;
+    std::vector<D2D1_POINT_2F> dpts(count);
+    for (size_t i = 0; i < count; ++i) dpts[i] = D2D1::Point2F(pts[i].x, pts[i].y);
+    sink->SetFillMode(D2D1_FILL_MODE_ALTERNATE);
+    sink->BeginFigure(dpts[0], D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLines(dpts.data() + 1, static_cast<UINT32>(count - 1));
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    if (FAILED(sink->Close())) return;
+    target->FillGeometry(geometry.Get(), brush);
+}
 } // namespace
 
 D2D1_COLOR_F ToD2DColor(const Color& c) { return D2D1::ColorF(c.r, c.g, c.b, c.a); }
@@ -213,6 +234,11 @@ void HwndPaintContext::FillEllipse(const Rect& r, const Color& c) {
     impl_->target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(r.x + r.w * 0.5f, r.y + r.h * 0.5f),
                                              r.w * 0.5f, r.h * 0.5f),
                                b);
+}
+
+void HwndPaintContext::FillPolygon(const Point* pts, size_t count, const Color& c) {
+    auto* b = impl_->Brush(impl_->Tint(ResolveColor(c, impl_->palette)));
+    FillPolygonD2D(impl_->target.Get(), b, pts, count);
 }
 
 void HwndPaintContext::DrawLine(const Point& a, const Point& b, const Color& c, float width) {
@@ -463,6 +489,11 @@ public:
                                   brush);
     }
 
+    void FillPolygon(const Point* pts, size_t count, const Color& c) override {
+        auto* brush = impl_.Brush(Tint(ResolveColor(c, palette_)));
+        FillPolygonD2D(impl_.target.Get(), brush, pts, count);
+    }
+
     void DrawBitmap(const Bitmap* bitmap, const Rect& dest, const Rect* clip) override {
         if (bitmap == nullptr || !bitmap->Valid()) return;
         ID2D1RenderTarget* target = impl_.target.Get();
@@ -472,7 +503,8 @@ public:
         ComPtr<ID2D1Bitmap> d2dBitmap;
         const D2D1_BITMAP_PROPERTIES props =
             D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
-                                                     D2D1_ALPHA_MODE_PREMULTIPLIED));
+                                                     D2D1_ALPHA_MODE_PREMULTIPLIED),
+                                   96.0f, 96.0f);
         // The decoder hands out straight (non-premultiplied) alpha; D2D wants
         // premultiplied, so convert on the way in. Getting this wrong shows up as bright
         // fringes around transparent edges.
@@ -493,17 +525,11 @@ public:
             return;
         }
         const D2D1_RECT_F dst = RectF(dest);
-        // Minification (zoomed-out pages, oversized photos) smears detail with
-        // plain bilinear; HighQualityCubic prefilters before sampling. It needs
-        // a device context, so fall back to linear on plain render targets.
-        D2D1_BITMAP_INTERPOLATION_MODE mode = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
-        ComPtr<ID2D1DeviceContext> context;
-        if (SUCCEEDED(target->QueryInterface(context.GetAddressOf())) && context) {
-            // The HQ cubic enum lives in the D2D1.1 mode list; the legacy
-            // DrawBitmap accepts it by value, per the D2D docs.
-            mode = static_cast<D2D1_BITMAP_INTERPOLATION_MODE>(
-                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
-        }
+        // Plain bilinear only. The legacy ID2D1RenderTarget::DrawBitmap accepts
+        // only the two D2D1_BITMAP_INTERPOLATION_MODE values; passing the
+        // D2D1.1 HIGH_QUALITY_CUBIC value through it made every snapshot render
+        // that blitted an image fail with E_INVALIDARG at EndDraw.
+        const D2D1_BITMAP_INTERPOLATION_MODE mode = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
         // A circular avatar needs the bitmap masked to an ellipse. D2D does that with a
         // layer + geometry mask rather than a clip, because an elliptical clip is not the
         // same thing as an axis-aligned one -- clipping to the bounding box would leave

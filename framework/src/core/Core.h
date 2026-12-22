@@ -269,6 +269,11 @@ public:
     // thing here, and a circle drawn as a square with huge corners shows a seam on
     // every straight edge.
     virtual void FillEllipse(const Rect& r, const Color& c) = 0;
+    // Filled arbitrary polygon (convex or concave) with the even-odd rule.
+    // The default implementation fills via horizontal scanlines using FillRect,
+    // so every backend works unchanged; D2D backends override with a native
+    // path geometry for antialiased edges. `pts` has `count` vertices in order.
+    virtual void FillPolygon(const Point* pts, size_t count, const Color& c);
     // A straight segment with a stroke width. Added for Line/Shape/ProgressRing,
     // none of which a rectangle fill can express. Deliberately the minimum: the
     // ring is built by stepping short segments around an arc, which keeps every

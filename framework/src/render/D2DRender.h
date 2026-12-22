@@ -80,6 +80,7 @@ public:
     void FillRoundRect(const Rect& r, float radius, const Color& c) override;
     void StrokeRect(const Rect& r, const Color& c, float width, float radius) override;
     void FillEllipse(const Rect& r, const Color& c) override;
+    void FillPolygon(const Point* pts, size_t count, const Color& c) override;
     void DrawLine(const Point& a, const Point& b, const Color& c, float width) override;
     void DrawBitmap(const Bitmap* bitmap, const Rect& dest, const Rect* clip) override;
     void DrawText(const std::wstring& text, const Rect& r, const Color& c, float fontSize,

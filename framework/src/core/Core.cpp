@@ -354,6 +354,40 @@ Color ResolveColor(const Color& c, const ThemePalette& palette) {
     return palette.colors[idx];
 }
 
+// Even-odd horizontal scanline fill using only FillRect, so every PaintCtx
+// backend inherits a working polygon fill without implementing a path language.
+// Edge endpoints are compared with a half-open Y interval so shared vertices
+// counted once (no doubled intersections at corners).
+void PaintCtx::FillPolygon(const Point* pts, size_t count, const Color& c) {
+    if (!pts || count < 3) return;
+    float minY = pts[0].y;
+    float maxY = pts[0].y;
+    for (size_t i = 1; i < count; ++i) {
+        minY = std::min(minY, pts[i].y);
+        maxY = std::max(maxY, pts[i].y);
+    }
+    const int y0 = static_cast<int>(std::floor(minY));
+    const int y1 = static_cast<int>(std::ceil(maxY));
+    std::vector<float> xs;
+    for (int y = y0; y < y1; ++y) {
+        const float sy = static_cast<float>(y) + 0.5f;
+        xs.clear();
+        for (size_t i = 0; i < count; ++i) {
+            const Point& a = pts[i];
+            const Point& b = pts[(i + 1) % count];
+            if ((a.y <= sy && b.y > sy) || (b.y <= sy && a.y > sy)) {
+                xs.push_back(a.x + (sy - a.y) * (b.x - a.x) / (b.y - a.y));
+            }
+        }
+        std::sort(xs.begin(), xs.end());
+        for (size_t k = 0; k + 1 < xs.size(); k += 2) {
+            if (xs[k + 1] > xs[k]) {
+                FillRect(Rect{xs[k], static_cast<float>(y), xs[k + 1] - xs[k], 1.0f}, c);
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Strings
 // ---------------------------------------------------------------------------
