@@ -633,6 +633,29 @@ TEST("a11y: modal dialog overlay hides the background tree") {
     root->SetOverlay(nullptr);
 }
 
+TEST("dialog: wrapped message lines keep a right margin inside the card") {
+    InstallText();
+    // A long CJK run has no spaces, so every line is one "word" and WrapMessage
+    // must break it by character. Each glyph measures 14.3 px (2 units x 13 x
+    // 0.55) against a 356 px draw width, so the run wraps into several lines.
+    std::wstring msg(80, 0x5B57);
+    auto layer = MakeDialogLayer(L"Confirm", msg, {}, [](int) {}, [] {});
+    CHECK(layer != nullptr);
+    if (!layer) return;
+
+    const size_t lines = DialogMessageLineCount(layer.get());
+    CHECK(lines > 1);
+    // kWrapSlack: every line must be strictly narrower than the rectangle
+    // DrawText will use, or DWrite's own layout wraps it a second time and the
+    // fixed 19 px line height clips or overlaps the stray line.
+    const float drawW = layer->Bounds().w;
+    for (size_t i = 0; i < lines; ++i) {
+        const float w = DialogMessageLineWidth(layer.get(), i);
+        CHECK(w > 0.0f);
+        CHECK(w <= drawW - 4.0f); // kWrapSlack: strictly inside the draw rect
+    }
+}
+
 TEST("a11y: tooltip overlay does not hide the background tree") {
     InstallText();
     DiagnosticBag bag;

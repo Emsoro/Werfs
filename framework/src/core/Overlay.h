@@ -100,6 +100,12 @@ std::unique_ptr<OverlayLayer> MakeDialogLayer(std::wstring title, std::wstring m
                                               std::function<void(int)> onResult,
                                               std::function<void()> onClosed);
 
+// Test hooks: a dialog wraps its message internally into fixed-height lines.
+// These expose how many lines it produced and each line's measured width, so
+// tests can prove the wrapping keeps a right margin inside the card.
+size_t DialogMessageLineCount(const OverlayLayer* layer);
+float DialogMessageLineWidth(const OverlayLayer* layer, size_t index);
+
 // ---------------------------------------------------------------------------
 // Flyout: a popup that hosts a real widget subtree
 //

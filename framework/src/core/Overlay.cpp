@@ -502,6 +502,11 @@ constexpr float kDialogWidth = 400.0f;
 constexpr float kDialogPad = 22.0f;
 constexpr float kButtonHeight = 32.0f;
 constexpr float kButtonMinWidth = 88.0f;
+// A line measured at exactly the draw width can still be wrapped once more by
+// the DWrite layout inside DrawTextW (its own rounding plus font fallback), and
+// the fixed line height then clips or overlaps that stray second line. Keep
+// every wrapped line strictly narrower than the rectangle it is drawn into.
+constexpr float kWrapSlack = 4.0f;
 } // namespace
 
 class DialogLayer final : public OverlayLayer {
@@ -667,6 +672,12 @@ public:
     int HoveredButton() const { return hoveredButton_; }
     // Number of wrapped message lines, so a test can prove wrapping happened.
     size_t MessageLineCount() const { return messageLines_.size(); }
+    // Measured width of one wrapped line, so a test can prove it stays inside
+    // the draw rectangle with the wrap slack; 0 for an out-of-range index.
+    float MessageLineWidth(size_t index) const {
+        if (index >= messageLines_.size()) return 0.0f;
+        return TextWidth(messageLines_[index], 13.0f, WeightNormal);
+    }
 
 private:
     float MessageWidth() const { return kDialogWidth - kDialogPad * 2; }
@@ -682,7 +693,7 @@ private:
     // a path or a file name cannot overflow the card.
     void WrapMessage() {
         messageLines_.clear();
-        const float maxW = MessageWidth();
+        const float maxW = MessageWidth() - kWrapSlack;
         std::wstring line;
         std::wstring word;
 
@@ -815,6 +826,18 @@ void PrepareMenuLayerSizing(OverlayLayer* layer, Size available) {
 
 void PrepareDialogLayerSizing(OverlayLayer* layer, Size available) {
     if (auto* dialog = dynamic_cast<DialogLayer*>(layer)) dialog->SetAvailable(available);
+}
+
+size_t DialogMessageLineCount(const OverlayLayer* layer) {
+    if (auto* dialog = dynamic_cast<DialogLayer*>(const_cast<OverlayLayer*>(layer)))
+        return dialog->MessageLineCount();
+    return 0;
+}
+
+float DialogMessageLineWidth(const OverlayLayer* layer, size_t index) {
+    if (auto* dialog = dynamic_cast<DialogLayer*>(const_cast<OverlayLayer*>(layer)))
+        return dialog->MessageLineWidth(index);
+    return 0.0f;
 }
 
 void SetMenuHoverOnOpen(OverlayLayer* layer, bool on) {
