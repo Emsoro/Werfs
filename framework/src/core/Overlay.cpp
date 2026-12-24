@@ -523,8 +523,11 @@ public:
 
     Rect Bounds() const override {
         // Centred, and the card is what the pointer is measured against; the
-        // scrim covers the window (see Paint) but never claims a hit.
-        const Size want{MessageWidth(), CardHeight()};
+        // scrim covers the window (see Paint) but never claims a hit. The card
+        // is the full dialog width: MessageWidth() is already the INSET content
+        // width, and using it here made every text rect start at card.x + pad
+        // and run one pad past the card's right edge.
+        const Size want{kDialogWidth, CardHeight()};
         const Point origin{std::max(0.0f, (available_.w - want.w) * 0.5f),
                            std::max(0.0f, (available_.h - want.h) * 0.5f)};
         return Rect{origin.x, origin.y, want.w, want.h};

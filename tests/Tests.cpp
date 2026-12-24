@@ -645,14 +645,15 @@ TEST("dialog: wrapped message lines keep a right margin inside the card") {
 
     const size_t lines = DialogMessageLineCount(layer.get());
     CHECK(lines > 1);
-    // kWrapSlack: every line must be strictly narrower than the rectangle
-    // DrawText will use, or DWrite's own layout wraps it a second time and the
-    // fixed 19 px line height clips or overlaps the stray line.
-    const float drawW = layer->Bounds().w;
+    // The card is the full dialog width (400), and text is inset one pad (22)
+    // per side; with kWrapSlack (4) every wrapped line must stay within
+    // cardW - 2*pad - 4 so the draw rect never crosses the card's right edge.
+    const float cardW = layer->Bounds().w;
+    CHECK(cardW >= 400.0f - 0.01f);
     for (size_t i = 0; i < lines; ++i) {
         const float w = DialogMessageLineWidth(layer.get(), i);
         CHECK(w > 0.0f);
-        CHECK(w <= drawW - 4.0f); // kWrapSlack: strictly inside the draw rect
+        CHECK(w <= cardW - 44.0f - 4.0f);
     }
 }
 
