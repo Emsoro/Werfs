@@ -84,6 +84,7 @@ IMPROVEMENTS_FROM_KERNETILE.md
 # ---------------------------------------------------------------------------
 .vs/
 .vscode/
+.workbuddy-ai/
 *.user
 *.suo
 CMakeUserPresets.json

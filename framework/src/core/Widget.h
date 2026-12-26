@@ -128,6 +128,15 @@ public:
     // so an idle frame stops visiting the grandchildren at all -- and after a change,
     // only the path whose rect or desired size moved is re-arranged.
     void ArrangeCached(const Rect& finalRect);
+    // Unified WPF / WinUI slot resolution for container panels. `slot` is the
+    // outer (margin-box) rectangle assigned to `child`: child Margin is deflated,
+    // explicit Width/Height and Min*/Max* resolve the visual size, and
+    // HorizontalAlignment / VerticalAlignment position it. Explicit Width/Height
+    // overrides Stretch (aligned to start, as in WPF). fixedW/fixedH lock the
+    // parent's chosen extent on that axis (e.g. a StackPanel's main axis).
+    // `bounds_` on the child stays a margin-box rectangle, so a child OnPaint
+    // that subtracts Margin lands on the exact visual rect.
+    void ArrangeInSlot(Widget& child, const Rect& slot, bool fixedW = false, bool fixedH = false);
     // Escape hatch for a control whose layout depends on MODEL state that changes
     // without going through Invalidate() -- a tree node's IsExpanded is a property of
     // the node, not of the control. Returning false forces a re-measure AND a

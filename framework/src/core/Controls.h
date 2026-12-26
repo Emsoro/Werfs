@@ -21,10 +21,16 @@ class TextBlock : public Widget {
 public:
     void OnPaint(PaintCtx& ctx, const ThemePalette& palette) override;
     Size Measure(const Size& available) override;
+    void Arrange(const Rect& finalRect) override;
+    // Test hook: visual line count from the last wrap pass.
+    size_t LineCount() const { return wrappedLines_.size(); }
 
 private:
     // Filled by Measure when TextWrapping="Wrap"; empty for single-line text.
     std::vector<std::wstring> wrappedLines_;
+    // Content-box width used for the last wrap pass; Arrange re-wraps if the
+    // final slot handed down by the parent differs from it.
+    float wrappedWidth_ = -1.0f;
 };
 
 // One styled span inside a RichText paragraph.
@@ -873,6 +879,7 @@ public:
     float MaxScroll() const { return maxScroll_; }
     // Test/profiling hook: how far the content extends past the viewport.
     float ContentHeight() const { return contentHeight_; }
+    void OnSlotChanged(int slot, const Value& value) override;
 
 protected:
     // Clips to the viewport and shifts content up by offset_.
@@ -888,6 +895,10 @@ private:
     // the thumb-drag handlers.
     Rect ScrollbarTrack() const;
     Rect ScrollbarThumb() const;
+    // Inner visual viewport after subtracting Margin and Padding from bounds_.
+    // Shared by Arrange, Measure bookkeeping, scrollbar geometry, clip and hit test.
+    Rect ViewportRect() const;
+    void SyncScrollSlot();
     bool scrollbarDragging_ = false;
     float scrollbarGrab_ = 0.0f;
 };
@@ -970,16 +981,18 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// Viewbox: scales its single child to fit the available space.
-//
-// PaintCtx has no transform stack, so this scales by shrinking the child's
-// arranged rect -- correct for the uniform "fit the box" case the gallery needs.
+// Viewbox: lays out its single child at natural size and scales the painted
+// subtree via PaintTransform (Stretch + StretchDirection), so fonts and vector
+// shapes scale like WPF / WinUI Viewbox rather than reflowing into a smaller box.
 // ---------------------------------------------------------------------------
 class Viewbox : public Widget {
 public:
     Size Measure(const Size& available) override;
     void Arrange(const Rect& finalRect) override;
     void OnPaint(PaintCtx& ctx, const ThemePalette& palette) override;
+
+protected:
+    void PaintChildrenAt(PaintCtx& ctx, const ThemePalette& palette, const Point& shift) override;
 };
 
 // ---------------------------------------------------------------------------

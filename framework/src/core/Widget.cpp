@@ -63,6 +63,7 @@ const Value& Widget::RawSlot(int slot) const {
 }
 
 void Widget::SetSlotValue(int slot, const Value& value, bool fromBinding) {
+    (void)fromBinding; // unused after unified value-equality check below
     if (slot < 0 || slot >= static_cast<int>(values_.size())) return;
     if (slot == dataContextSlot_) {
         // DataContext is a real WAML slot so markup can write it, but the tree
@@ -74,13 +75,15 @@ void Widget::SetSlotValue(int slot, const Value& value, bool fromBinding) {
         SetDataContext(dc, true);
         return;
     }
-    if (!fromBinding && value.Equals(values_[static_cast<size_t>(slot)])) {
-        // Still notify slot observers so TwoWay initialisation can push values.
-    }
+    // Value-equality short-circuit for invalidation: re-writing the same value
+    // must not bump LayoutEpoch or walk ancestors. We STILL write the slot and
+    // notify observers below (fromBinding or not) so TwoWay initial pushes and
+    // listeners keep working identically.
+    const bool unchanged = value.Equals(values_[static_cast<size_t>(slot)]);
     values_[static_cast<size_t>(slot)] = value;
     const auto* desc = type_ ? type_->PropertyAt(slot) : nullptr;
     const uint32_t flags = desc ? desc->flags : (AffectsMeasure | AffectsRender);
-    if (flags & (AffectsMeasure | AffectsRender)) SetDirtyUpwards(flags);
+    if (!unchanged && (flags & (AffectsMeasure | AffectsRender))) SetDirtyUpwards(flags);
     // Notify slot observers (bindings listening for TwoWay updates).
     auto it = slotObservers_.find(slot);
     if (it != slotObservers_.end()) {
@@ -273,13 +276,15 @@ void Widget::ApplySizeConstraints() {
             const float explicitSize = Get<float>(sSize);
             if (explicitSize > 0) v = explicitSize + spec.marginExtra;
         }
+        // Min/Max, like explicit Width/Height, describe the CONTENT box, so the
+        // margin is added back when clamping the margin-box desired_ extent.
         if (sMax >= 0) {
             const float maxValue = Get<float>(sMax);
-            if (maxValue > 0) v = std::min(v, maxValue);
+            if (maxValue > 0) v = std::min(v, maxValue + spec.marginExtra);
         }
         if (sMin >= 0) {
             const float minValue = Get<float>(sMin);
-            if (minValue > 0) v = std::max(v, minValue);
+            if (minValue > 0) v = std::max(v, minValue + spec.marginExtra);
         }
         *spec.target = v;
     }
@@ -358,6 +363,56 @@ void Widget::ForceLayout(const Size& available) {
     ClearDirty();
 }
 
+void Widget::ArrangeInSlot(Widget& child, const Rect& slot, bool fixedW, bool fixedH) {
+    if (!child.IsVisible()) return;
+    const int sMargin = child.SlotOf("Margin");
+    const Thickness margin = sMargin >= 0 ? child.Get<Thickness>(sMargin) : Thickness{};
+    const float availW = std::max(0.0f, slot.w - margin.H());
+    const float availH = std::max(0.0f, slot.h - margin.V());
+    const int sHA = child.SlotOf("HorizontalAlignment");
+    const int sVA = child.SlotOf("VerticalAlignment");
+    const int hAlign = sHA >= 0 ? child.Get<int>(sHA) : 0; // 0 Stretch, 1 Left, 2 Center, 3 Right
+    const int vAlign = sVA >= 0 ? child.Get<int>(sVA) : 0; // 0 Stretch, 1 Top, 2 Center, 3 Bottom
+    const float ew = child.SlotOf("Width") >= 0 ? child.Get<float>(child.SlotOf("Width")) : 0.0f;
+    const float eh = child.SlotOf("Height") >= 0 ? child.Get<float>(child.SlotOf("Height")) : 0.0f;
+
+    auto clampDim = [&](float v, const char* minName, const char* maxName) {
+        const int sMax = child.SlotOf(maxName);
+        if (sMax >= 0) {
+            const float mx = child.Get<float>(sMax);
+            if (mx > 0.0f) v = std::min(v, mx);
+        }
+        const int sMin = child.SlotOf(minName);
+        if (sMin >= 0) {
+            const float mn = child.Get<float>(sMin);
+            if (mn > 0.0f) v = std::max(v, mn);
+        }
+        return std::max(0.0f, v);
+    };
+
+    float vw = availW;
+    if (!fixedW) {
+        if (ew > 0.0f) vw = ew;
+        else if (hAlign != 0) vw = std::max(0.0f, child.DesiredSize().w - margin.H());
+        vw = clampDim(vw, "MinWidth", "MaxWidth");
+    }
+    float vh = availH;
+    if (!fixedH) {
+        if (eh > 0.0f) vh = eh;
+        else if (vAlign != 0) vh = std::max(0.0f, child.DesiredSize().h - margin.V());
+        vh = clampDim(vh, "MinHeight", "MaxHeight");
+    }
+    const float dx = hAlign == 2 ? std::max(0.0f, (availW - vw) * 0.5f)
+                    : hAlign == 3 ? std::max(0.0f, availW - vw)
+                                  : 0.0f;
+    const float dy = vAlign == 2 ? std::max(0.0f, (availH - vh) * 0.5f)
+                    : vAlign == 3 ? std::max(0.0f, availH - vh)
+                                  : 0.0f;
+    // Margin-box slot: bounds_ keeps `width = visual + margin`, so OnPaint's
+    // `bounds_.x + margin.l` and `bounds_.w - margin.H()` hit the exact visual box.
+    child.ArrangeCached(Rect{slot.x + dx, slot.y + dy, vw + margin.H(), vh + margin.V()});
+}
+
 Size Widget::Measure(const Size& available) {
     ++LayoutCount;
     const int margin = SlotOf("Margin");
@@ -368,7 +423,7 @@ Size Widget::Measure(const Size& available) {
                      std::max(0.0f, available.h - m.V() - p.V())};
     float maxW = 0;
     float maxH = 0;
-    for (auto& c : children_) {
+    for (auto& c : LayoutChildren()) {
         const Size s = c->MeasureCached(inner);
         maxW = std::max(maxW, s.w);
         maxH = std::max(maxH, s.h);
@@ -383,10 +438,13 @@ Size Widget::Measure(const Size& available) {
 void Widget::Arrange(const Rect& finalRect) {
     bounds_ = finalRect;
     const int margin = SlotOf("Margin");
+    const int pad = SlotOf("Padding");
     Thickness m = margin >= 0 ? Get<Thickness>(margin) : Thickness{};
-    const Rect content{finalRect.x + m.l, finalRect.y + m.t, std::max(0.0f, finalRect.w - m.H()),
-                       std::max(0.0f, finalRect.h - m.V())};
-    for (auto& c : children_) c->ArrangeCached(content);
+    Thickness p = pad >= 0 ? Get<Thickness>(pad) : Thickness{};
+    const Rect content{finalRect.x + m.l + p.l, finalRect.y + m.t + p.t,
+                       std::max(0.0f, finalRect.w - m.H() - p.H()),
+                       std::max(0.0f, finalRect.h - m.V() - p.V())};
+    for (auto& c : LayoutChildren()) ArrangeInSlot(*c, content);
 }
 
 void Widget::PaintTree(PaintCtx& ctx, const ThemePalette& palette) {
@@ -497,15 +555,25 @@ Widget* Widget::HitTest(const Point& p) {
         Widget* hit = (*it)->HitTest(local);
         if (hit) return hit;
     }
+    if (!bounds_.Contains(local)) return nullptr;
     if (!children_.empty()) {
         // A container that forwards wheel input owns the gaps between its
         // children too, otherwise a wheel over panel chrome hits nothing and
         // scrolls no list at all.
         const int slot = SlotOf("WheelTarget");
-        if (slot >= 0 && !Get<std::wstring>(slot).empty() && bounds_.Contains(local)) return this;
-        return nullptr;
+        if (slot >= 0 && !Get<std::wstring>(slot).empty()) return this;
     }
-    return bounds_.Contains(local) ? this : nullptr;
+    // A container whose own Background is painted (non-null token or non-zero
+    // alpha) owns its chrome too: clicks on a coloured Grid / StackPanel / Border
+    // must not fall through to whatever sits underneath it (WPF: a non-null
+    // Background makes an element hit-testable even over empty area). Panels
+    // with the default transparent Token::None background still pass through.
+    const int bgSlot = SlotOf("Background");
+    if (bgSlot >= 0) {
+        const Color bg = Get<Color>(bgSlot);
+        if (bg.token != Token::None || bg.a > 0.0f) return this;
+    }
+    return children_.empty() ? this : nullptr;
 }
 
 void Widget::OnPointerEnter() {

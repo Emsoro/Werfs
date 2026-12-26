@@ -68,6 +68,11 @@ enum class ThemeKind { Light, Dark };
 constexpr uint32_t AffectsMeasure = 1u << 0;
 constexpr uint32_t AffectsRender = 1u << 1;
 
+// WPF / WinUI measure children with infinity on an unbounded axis (StackPanel
+// main axis, WrapPanel flow axis, Canvas both axes, Viewbox). Werfs uses a large
+// finite float so existing `< 1.0e6f` finite-constraint checks keep working.
+constexpr float kUnboundedMeasure = 1.0e6f;
+
 struct Point {
     float x = 0;
     float y = 0;

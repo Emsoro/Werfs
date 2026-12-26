@@ -126,6 +126,7 @@ Size TextBlock::Measure(const Size& available) {
     const float maxWidth = std::max(0.0f, available.w - pad.H() - margin.H());
 
     if (wrap && maxWidth > 0 && !text.empty()) {
+        wrappedWidth_ = maxWidth;
         wrappedLines_ = WrapText(svc, text, fontSize, weight, maxWidth, family);
         float w = 0;
         for (const auto& line : wrappedLines_) {
@@ -141,6 +142,7 @@ Size TextBlock::Measure(const Size& available) {
     }
 
     wrappedLines_.clear();
+    wrappedWidth_ = -1.0f;
     Size t{0, fontSize * 1.33f};
     if (svc) {
         if (!text.empty()) t = svc->Measure(text, fontSize, weight, family);
@@ -151,6 +153,26 @@ Size TextBlock::Measure(const Size& available) {
                     std::max(t.h, EffectiveLineHeight(*this, fontSize, family)) + pad.V() + margin.V()};
     ApplySizeConstraints();
     return desired_;
+}
+
+void TextBlock::Arrange(const Rect& finalRect) {
+    bounds_ = finalRect;
+    // Re-wrap when the final slot width differs from the width used at Measure
+    // time (e.g. measured inside an Auto column or unbounded stack, then arranged
+    // into a narrower cell). Without this, wrapped lines overflowed the box.
+    if (Get<int>(SlotOf("TextWrapping")) != 1) return;
+    const Thickness pad = Get<Thickness>(SlotOf("Padding"));
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const float wrapW = std::max(0.0f, finalRect.w - margin.H() - pad.H());
+    if (wrapW <= 0.0f || std::abs(wrapW - wrappedWidth_) <= 0.5f) return;
+    const std::wstring text = Get<std::wstring>(SlotOf("Text"));
+    const float fontSize = Get<float>(SlotOf("FontSize"));
+    const int weight = Get<int>(SlotOf("FontWeight"));
+    const std::wstring family = FontFamily();
+    wrappedLines_ = text.empty()
+                        ? std::vector<std::wstring>{}
+                        : WrapText(TextSystem::Get(), text, fontSize, weight, wrapW, family);
+    wrappedWidth_ = wrapW;
 }
 
 void TextBlock::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
@@ -483,7 +505,7 @@ void Border::Arrange(const Rect& finalRect) {
                        finalRect.y + margin.t + pad.t + border.t,
                        std::max(0.0f, finalRect.w - margin.H() - pad.H() - border.H()),
                        std::max(0.0f, finalRect.h - margin.V() - pad.V() - border.V())};
-    for (auto& c : LayoutChildren()) c->ArrangeCached(content);
+    for (auto& c : LayoutChildren()) ArrangeInSlot(*c, content);
 }
 
 void Border::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
@@ -542,51 +564,90 @@ void Border::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
 constexpr float kScrollBarInset = 2.0f; // gap between the bar and the viewport edges
 Size ScrollViewer::Measure(const Size& available) {
     const Thickness margin = Get<Thickness>(SlotOf("Margin"));
-    const float availW = std::max(0.0f, available.w - margin.H());
-    // Unbounded height: this is what lets the content exceed the viewport.
-    constexpr float kUnbounded = 1.0e6f;
+    const Thickness pad = Get<Thickness>(SlotOf("Padding"));
+    const Thickness chrome{margin.l + pad.l, margin.t + pad.t, margin.r + pad.r, margin.b + pad.b};
+    const float availW = available.w >= kUnboundedMeasure
+                             ? kUnboundedMeasure
+                             : std::max(0.0f, available.w - chrome.H());
     float w = 0;
     float h = 0;
     for (auto& c : LayoutChildren()) {
-        const Size s = c->MeasureCached(Size{availW, kUnbounded});
+        const Size s = c->MeasureCached(Size{availW, kUnboundedMeasure});
         w = std::max(w, s.w);
         h = std::max(h, s.h);
     }
     contentHeight_ = h;
-    // An explicit Height wins; otherwise fill the height the parent offers.
+    // An explicit Height (content box) wins; otherwise fill the height the parent
+    // offers, capped at content height so short content does not report a hole.
     const float explicitH = Get<float>(SlotOf("Height"));
-    const float viewportH = explicitH > 0 ? explicitH : std::max(0.0f, available.h - margin.V());
-    desired_ = Size{w + margin.H(), std::min(contentHeight_, viewportH)};
+    const float viewportH = explicitH > 0 ? explicitH : std::max(0.0f, available.h - chrome.V());
+    desired_ = Size{w + chrome.H(), std::min(contentHeight_, viewportH) + chrome.V()};
     ApplySizeConstraints();
-    maxScroll_ = std::max(0.0f, contentHeight_ - desired_.h);
+    maxScroll_ = std::max(0.0f, contentHeight_ - std::max(0.0f, desired_.h - chrome.V()));
     if (offset_ > maxScroll_) offset_ = maxScroll_;
+    if (offset_ < 0) offset_ = 0;
+    SyncScrollSlot();
     return desired_;
+}
+
+Rect ScrollViewer::ViewportRect() const {
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const Thickness pad = Get<Thickness>(SlotOf("Padding"));
+    const Thickness all{margin.l + pad.l, margin.t + pad.t, margin.r + pad.r, margin.b + pad.b};
+    return Rect{bounds_.x + all.l, bounds_.y + all.t,
+                std::max(0.0f, bounds_.w - all.H()),
+                std::max(0.0f, bounds_.h - all.V())};
+}
+
+void ScrollViewer::SyncScrollSlot() {
+    const int slot = SlotOf("ScrollOffset");
+    if (slot >= 0 && std::abs(Get<float>(slot) - offset_) > 0.001f) {
+        SetSlotValue(slot, Value::Number(offset_), true);
+    }
+}
+
+void ScrollViewer::OnSlotChanged(int slot, const Value& value) {
+    Widget::OnSlotChanged(slot, value);
+    if (slot == SlotOf("ScrollOffset")) {
+        double v = 0;
+        if (ValueCodec<double>::From(value, v)) {
+            // Do NOT clamp to maxScroll_ here: markup can write ScrollOffset before
+            // the first Measure computes maxScroll_. Measure/Arrange clamps it.
+            const float next = std::max(0.0f, static_cast<float>(v));
+            if (std::abs(next - offset_) > 0.001f) {
+                offset_ = next;
+                Invalidate(AffectsRender);
+            }
+        }
+    }
 }
 
 void ScrollViewer::Arrange(const Rect& finalRect) {
     bounds_ = finalRect;
-    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
-    // Respect our own measured height: a Page fills its child to the full
-    // window, but a ScrollViewer with Height="200" must stay 200 tall and
-    // scroll inside that, not expand to the whole page.
-    const float h = desired_.h > 0 ? std::min(finalRect.h, desired_.h) : finalRect.h;
-    const Rect viewport{finalRect.x + margin.l, finalRect.y + margin.t,
-                        std::max(0.0f, finalRect.w - margin.H()),
-                        std::max(0.0f, h - margin.V())};
+    // A direct ArrangeCached/ForceLayout on the ScrollViewer (or a legacy parent
+    // that gives the full remaining height) must still respect an explicit
+    // Height rather than only shrinking the internal viewport while leaving
+    // bounds_.h large. Containers using ArrangeInSlot already pass the clamped
+    // slot height, so this is a no-op for them and keeps bounds_ self-consistent.
+    const float explicitH = Get<float>(SlotOf("Height"));
+    if (explicitH > 0.0f && desired_.h > 0.0f && bounds_.h > desired_.h) {
+        bounds_.h = desired_.h;
+    }
+    const Rect viewport = ViewportRect();
     maxScroll_ = std::max(0.0f, contentHeight_ - viewport.h);
     if (offset_ > maxScroll_) offset_ = maxScroll_;
     if (offset_ < 0) offset_ = 0;
+    SyncScrollSlot();
     // Children are arranged in their own (unscrolled) space; the paint offset
-    // and HitTest move them by -offset_ / +offset_ respectively.
+    // and HitTest move them by -offset_ / +offset_ respectively. Slot height is
+    // max(content, viewport) and ArrangeInSlot lets Stretch fill the viewport
+    // while explicit child Width/Height and alignment still win.
     const Rect content{viewport.x, viewport.y, viewport.w, std::max(contentHeight_, viewport.h)};
-    for (auto& c : LayoutChildren()) c->ArrangeCached(content);
+    for (auto& c : LayoutChildren()) ArrangeInSlot(*c, content);
 }
 
 Rect ScrollViewer::ScrollbarTrack() const {
-    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
-    const Rect viewport{bounds_.x + margin.l, bounds_.y + margin.t,
-                        std::max(0.0f, bounds_.w - margin.H()),
-                        std::max(0.0f, bounds_.h - margin.V())};
+    const Rect viewport = ViewportRect();
     constexpr float kBarW = 6.0f;
     return Rect{viewport.x + viewport.w - kBarW - kScrollBarInset, viewport.y + kScrollBarInset,
                 kBarW, std::max(0.0f, viewport.h - kScrollBarInset * 2)};
@@ -620,10 +681,7 @@ void ScrollViewer::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
 }
 
 void ScrollViewer::PaintChildrenAt(PaintCtx& ctx, const ThemePalette& palette, const Point& shift) {
-    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
-    const Rect viewport{bounds_.x + margin.l, bounds_.y + margin.t,
-                        std::max(0.0f, bounds_.w - margin.H()),
-                        std::max(0.0f, bounds_.h - margin.V())};
+    const Rect viewport = ViewportRect();
     if (viewport.w <= 0 || viewport.h <= 0) return;
 
     // Clip so content outside the viewport is never drawn, then offset the
@@ -639,9 +697,8 @@ void ScrollViewer::PaintChildrenAt(PaintCtx& ctx, const ThemePalette& palette, c
 }
 
 void ScrollViewer::ScrollTo(float offset) {
-    const float clamped = std::min(std::max(0.0f, offset), maxScroll_);
-    if (clamped == offset_) return;
-    offset_ = clamped;
+    offset_ = std::min(std::max(0.0f, offset), maxScroll_);
+    SyncScrollSlot();
     Invalidate(AffectsRender);
 }
 
@@ -650,10 +707,7 @@ Widget* ScrollViewer::HitTest(const Point& p) {
     // claim clicks over a sibling that shares its row (e.g. a tabbed pane that
     // switches between an outline and an annotation list).
     if (!IsVisible()) return nullptr;
-    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
-    const Rect viewport{bounds_.x + margin.l, bounds_.y + margin.t,
-                        std::max(0.0f, bounds_.w - margin.H()),
-                        std::max(0.0f, bounds_.h - margin.V())};
+    const Rect viewport = ViewportRect();
 
     // Content scrolled out of view must not receive clicks: the paint path clips
     // it, so a hit there would land on something the user cannot see.
@@ -769,13 +823,14 @@ bool ScrollViewer::OnKeyDown(int vk) {
 void Page::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     ++PaintCount;
     const Color bg = ResolveColor(Get<Color>(SlotOf("Background")), palette);
-    if (bg.a > 0) ctx.FillRect(bounds_, bg);
+    if (bg.a > 0) ctx.FillRect(bounds_.Deflate(Get<Thickness>(SlotOf("Margin"))), bg);
 }
 
 Size Page::Measure(const Size& available) {
     const Thickness pad = Get<Thickness>(SlotOf("Padding"));
-    const Size inner{std::max(0.0f, available.w - pad.H()),
-                     std::max(0.0f, available.h - pad.V())};
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const Size inner{std::max(0.0f, available.w - pad.H() - margin.H()),
+                     std::max(0.0f, available.h - pad.V() - margin.V())};
     // A page is a vertical column of regions: menu bar, toolbar, content, status.
     // Every child is measured, and the tallest arrangement wins -- the page fills
     // what it is given, so a page taller than the window simply clips like a
@@ -787,7 +842,8 @@ Size Page::Measure(const Size& available) {
         totalH += s.h;
         maxW = std::max(maxW, s.w);
     }
-    desired_ = Size{available.w > 0 ? available.w : maxW + pad.H(), totalH + pad.V()};
+    desired_ = Size{available.w > 0 ? available.w : maxW + pad.H() + margin.H(),
+                    totalH + pad.V() + margin.V()};
     ApplySizeConstraints();
     return desired_;
 }
@@ -795,9 +851,9 @@ Size Page::Measure(const Size& available) {
 void Page::Arrange(const Rect& finalRect) {
     bounds_ = finalRect;
     const Thickness pad = Get<Thickness>(SlotOf("Padding"));
-    const float contentW = std::max(0.0f, finalRect.w - pad.H());
-    const float contentTop = finalRect.y + pad.t;
-    const float contentH = std::max(0.0f, finalRect.h - pad.V());
+    const Thickness selfMargin = Get<Thickness>(SlotOf("Margin"));
+    const float contentW = std::max(0.0f, finalRect.w - selfMargin.H() - pad.H());
+    const float contentH = std::max(0.0f, finalRect.h - selfMargin.V() - pad.V());
 
     // Children stack vertically. Children WITH an explicit Height keep it; the
     // leftover height is shared equally among the children that have none.
@@ -813,23 +869,33 @@ void Page::Arrange(const Rect& finalRect) {
     const auto kids = LayoutChildren();
     if (kids.empty()) return;
 
+    const float slotLeft = finalRect.x + selfMargin.l + pad.l;
+    const float innerContentH = contentH;
     float fixedH = 0;
     int flexible = 0;
     for (auto& c : kids) {
+        const Thickness cm = c->SlotOf("Margin") >= 0
+                                 ? c->Get<Thickness>(c->SlotOf("Margin"))
+                                 : Thickness{};
         const float explicitH = c->SlotOf("Height") >= 0 ? c->Get<float>(c->SlotOf("Height")) : 0.0f;
-        if (explicitH > 0) fixedH += explicitH;
+        if (explicitH > 0) fixedH += explicitH + cm.V();
         else {
             fixedH += c->DesiredSize().h;
             ++flexible;
         }
     }
-    const float slack = flexible > 0 ? std::max(0.0f, contentH - fixedH) / flexible : 0.0f;
+    const float slack = flexible > 0 ? std::max(0.0f, innerContentH - fixedH) / flexible : 0.0f;
 
-    float y = contentTop;
+    float y = finalRect.y + selfMargin.t + pad.t;
     for (auto& c : kids) {
+        const Thickness cm = c->SlotOf("Margin") >= 0
+                                 ? c->Get<Thickness>(c->SlotOf("Margin"))
+                                 : Thickness{};
         const float explicitH = c->SlotOf("Height") >= 0 ? c->Get<float>(c->SlotOf("Height")) : 0.0f;
-        const float h = explicitH > 0 ? explicitH : c->DesiredSize().h + slack;
-        c->ArrangeCached(Rect{finalRect.x + pad.l, y, contentW, h});
+        const float h = explicitH > 0 ? explicitH + cm.V() : c->DesiredSize().h + slack;
+        // Slot height is fixed by Page's distribution rule on the main axis; the
+        // cross axis honours Stretch / alignment / explicit Width and Margin.
+        ArrangeInSlot(*c, Rect{slotLeft, y, contentW, h}, false, true);
         y += h;
     }
 }
@@ -850,9 +916,11 @@ Size StackPanel::Measure(const Size& available) {
     bool first = true;
     for (auto& c : children_) {
         if (!c->IsVisible()) continue;   // Collapsed takes no space at all.
+        // WPF / WinUI measure children with infinity on the main (stacking) axis
+        // and the available cross extent on the cross axis.
         const Size s = orientation == 0
-                           ? c->MeasureCached(Size{inner.w, std::max(0.0f, inner.h - mainExtent)})
-                           : c->MeasureCached(Size{std::max(0.0f, inner.w - mainExtent), inner.h});
+                           ? c->MeasureCached(Size{inner.w, kUnboundedMeasure})
+                           : c->MeasureCached(Size{kUnboundedMeasure, inner.h});
         const float main = orientation == 0 ? s.h : s.w;
         const float cross = orientation == 0 ? s.w : s.h;
         if (!first) mainExtent += spacing;
@@ -887,38 +955,15 @@ void StackPanel::Arrange(const Rect& finalRect) {
         if (!first) cursor += spacing;
         first = false;
         const Size want = c->DesiredSize();
-        // Alignment is applied by the PARENT, because only the parent knows how much room
-        // is left over. Stretch (0) keeps the old behaviour exactly, so adding this did
-        // not move anything that was already laid out.
-        const int hAlign = c->SlotOf("HorizontalAlignment") >= 0
-                               ? c->Get<int>(c->SlotOf("HorizontalAlignment"))
-                               : 0;
-        const int vAlign = c->SlotOf("VerticalAlignment") >= 0
-                               ? c->Get<int>(c->SlotOf("VerticalAlignment"))
-                               : 0;
-        auto alignX = [&](float slotW, float childW) {
-            // Left already means "at the slot's start"; Center and Right shift.
-            if (hAlign == 2) return (slotW - childW) * 0.5f;
-            if (hAlign == 3) return slotW - childW;
-            return 0.0f;
-        };
-        auto alignY = [&](float slotH, float childH) {
-            if (vAlign == 2) return (slotH - childH) * 0.5f;
-            if (vAlign == 3) return slotH - childH;
-            return 0.0f;
-        };
+        // Main axis extent comes from Measure (want.h / want.w, which already
+        // includes the child's Margin and explicit size), so fixedH / fixedW is
+        // locked; cross axis resolves explicit Width/Height, Min/Max, Margin and
+        // alignment through the shared helper.
         if (orientation == 0) {
-            // Cross axis is horizontal here: the child gets its natural width unless
-            // stretched.
-            const float childW = hAlign == 0 ? content.w : want.w;
-            const float dx = alignX(content.w, childW);
-            c->ArrangeCached(Rect{content.x + dx, cursor, childW, want.h});
+            ArrangeInSlot(*c, Rect{content.x, cursor, content.w, want.h}, false, true);
             cursor += want.h;
         } else {
-            // Cross axis is vertical.
-            const float childH = vAlign == 0 ? content.h : want.h;
-            const float dy = alignY(content.h, childH);
-            c->ArrangeCached(Rect{cursor, content.y + dy, want.w, childH});
+            ArrangeInSlot(*c, Rect{cursor, content.y, want.w, content.h}, true, false);
             cursor += want.w;
         }
     }
@@ -1979,8 +2024,8 @@ void TextBox::CancelComposition() {
 // ---------------------------------------------------------------------------
 Size Canvas::Measure(const Size& available) {
     const Thickness margin = Get<Thickness>(SlotOf("Margin"));
-    const Size inner{std::max(0.0f, available.w - margin.H()),
-                     std::max(0.0f, available.h - margin.V())};
+    // WPF / WinUI Canvas measures children with unbounded width and height.
+    const Size inner{kUnboundedMeasure, kUnboundedMeasure};
     // Children size themselves; the canvas only needs their desired sizes for
     // arrange. Their extents do NOT grow the canvas: an absolutely positioned
     // child may sit anywhere, including outside the canvas bounds.
@@ -2000,9 +2045,9 @@ Size Canvas::Measure(const Size& available) {
     const float explicitH = Get<float>(SlotOf("Height"));
     float h;
     if (explicitH > 0) h = explicitH;
-    else if (available.h > 0 && available.h < 1.0e6f) h = available.h;
+    else if (available.h > 0 && available.h < kUnboundedMeasure) h = available.h;
     else h = childH;
-    desired_ = Size{available.w > 0 && available.w < 1.0e6f ? available.w : childW + margin.H(),
+    desired_ = Size{available.w > 0 && available.w < kUnboundedMeasure ? available.w : childW + margin.H(),
                     h + margin.V()};
     ApplySizeConstraints();
     return desired_;
@@ -2012,17 +2057,56 @@ void Canvas::Arrange(const Rect& finalRect) {
     bounds_ = finalRect;
     const Thickness margin = Get<Thickness>(SlotOf("Margin"));
     const Point origin{finalRect.x + margin.l, finalRect.y + margin.t};
+    const float innerW = std::max(0.0f, finalRect.w - margin.H());
+    const float innerH = std::max(0.0f, finalRect.h - margin.V());
     for (auto& c : LayoutChildren()) {
         const float left = c->SlotOf("Canvas.Left") >= 0 ? c->Get<float>(c->SlotOf("Canvas.Left")) : 0;
         const float top = c->SlotOf("Canvas.Top") >= 0 ? c->Get<float>(c->SlotOf("Canvas.Top")) : 0;
-        c->ArrangeCached(Rect{origin.x + left, origin.y + top, c->DesiredSize().w, c->DesiredSize().h});
+        const int sR = c->SlotOf("Canvas.Right");
+        const int sB = c->SlotOf("Canvas.Bottom");
+        const float right = sR >= 0 ? c->Get<float>(sR) : -1.0f;
+        const float bottom = sB >= 0 ? c->Get<float>(sB) : -1.0f;
+        const bool hasRight = right >= 0.0f;
+        const bool hasBottom = bottom >= 0.0f;
+        const Size want = c->DesiredSize();
+        const float ew = c->SlotOf("Width") >= 0 ? c->Get<float>(c->SlotOf("Width")) : 0.0f;
+        const float eh = c->SlotOf("Height") >= 0 ? c->Get<float>(c->SlotOf("Height")) : 0.0f;
+        const int ha = c->SlotOf("HorizontalAlignment") >= 0
+                           ? c->Get<int>(c->SlotOf("HorizontalAlignment"))
+                           : 0;
+        const int va = c->SlotOf("VerticalAlignment") >= 0
+                           ? c->Get<int>(c->SlotOf("VerticalAlignment"))
+                           : 0;
+
+        // Margin-box slot. Left+Right (when child has no explicit Width and uses
+        // Stretch) spans between the two edges; Right alone positions the
+        // child's outer right edge at innerW - right.
+        float slotW = want.w;
+        float slotX = origin.x + left;
+        if (hasRight) {
+            if (ew <= 0.0f && ha == 0) {
+                slotW = std::max(0.0f, innerW - left - right);
+            } else if (left == 0.0f) {
+                slotX = origin.x + std::max(0.0f, innerW - right - slotW);
+            }
+        }
+        float slotH = want.h;
+        float slotY = origin.y + top;
+        if (hasBottom) {
+            if (eh <= 0.0f && va == 0) {
+                slotH = std::max(0.0f, innerH - top - bottom);
+            } else if (top == 0.0f) {
+                slotY = origin.y + std::max(0.0f, innerH - bottom - slotH);
+            }
+        }
+        ArrangeInSlot(*c, Rect{slotX, slotY, slotW, slotH}, true, true);
     }
 }
 
 void Canvas::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     ++PaintCount;
     const Color bg = ResolveColor(Get<Color>(SlotOf("Background")), palette);
-    if (bg.a > 0) ctx.FillRect(bounds_, bg);
+    if (bg.a > 0) ctx.FillRect(bounds_.Deflate(Get<Thickness>(SlotOf("Margin"))), bg);
 }
 
 // ---------------------------------------------------------------------------
@@ -2170,7 +2254,7 @@ Size Grid::Measure(const Size& available) {
         // be measured without a width limit. Using the column's current (zero)
         // size would collapse every Auto column, which is how list item
         // templates lost their right-hand column.
-        const Size want = c->MeasureCached(Size{hasAuto ? 1.0e6f : std::max(0.0f, cw),
+        const Size want = c->MeasureCached(Size{hasAuto ? kUnboundedMeasure : std::max(0.0f, cw),
                                           std::max(0.0f, ch)});
 
         // Track sizing from the child's desired size.
@@ -2378,44 +2462,17 @@ void Grid::Arrange(const Rect& finalRect) {
         float h = barH * static_cast<float>(r1 - r0);
         for (size_t i = r0; i <= r1; ++i) h += rowH[i];
 
-        // Alignment is applied by the PARENT: the Grid owns the cell, so it is the
-        // only one that knows how much room is left over. Stretch (0) keeps the
-        // old behaviour exactly -- the child fills the cell. Left/Center/Right
-        // and Top/Center/Bottom shrink the child to its desired size and slide it
-        // inside the cell. Before this, HorizontalAlignment/VerticalAlignment on a
-        // Grid child were silently ignored: a centered dialog Border or a
-        // right-aligned pill stretched across the whole cell instead.
-        const int hAlign = c->SlotOf("HorizontalAlignment") >= 0
-                               ? c->Get<int>(c->SlotOf("HorizontalAlignment"))
-                               : 0;
-        const int vAlign = c->SlotOf("VerticalAlignment") >= 0
-                               ? c->Get<int>(c->SlotOf("VerticalAlignment"))
-                               : 0;
-        float childW = w;
-        float childH = h;
-        float dx = 0.0f;
-        float dy = 0.0f;
-        if (hAlign != 0 || vAlign != 0) {
-            const Size want = c->DesiredSize();
-            if (hAlign != 0) {
-                childW = std::min(want.w, w);
-                if (hAlign == 2) dx = (w - childW) * 0.5f;
-                else if (hAlign == 3) dx = w - childW;
-            }
-            if (vAlign != 0) {
-                childH = std::min(want.h, h);
-                if (vAlign == 2) dy = (h - childH) * 0.5f;
-                else if (vAlign == 3) dy = h - childH;
-            }
-        }
-        c->ArrangeCached(Rect{colX[c0] + dx, rowY[r0] + dy, childW, childH});
+        // Unified WPF / WinUI cell resolution: deflates child Margin, resolves
+        // explicit Width/Height (which override Stretch) and Min*/Max*, and
+        // positions with HorizontalAlignment / VerticalAlignment.
+        ArrangeInSlot(*c, Rect{colX[c0], rowY[r0], w, h});
     }
 }
 
 void Grid::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     ++PaintCount;
     const Color bg = ResolveColor(Get<Color>(SlotOf("Background")), palette);
-    if (bg.a > 0) ctx.FillRect(bounds_, bg);
+    if (bg.a > 0) ctx.FillRect(bounds_.Deflate(Get<Thickness>(SlotOf("Margin"))), bg);
 }
 
 // ---------------------------------------------------------------------------
@@ -2427,31 +2484,33 @@ Size WrapPanel::Measure(const Size& available) {
     const float spacing = Get<float>(SlotOf("Spacing"));
     const bool horizontal = Get<int>(SlotOf("Orientation")) == 0;
     const float availW = std::max(0.0f, available.w - margin.H() - pad.H());
+    const float availH = std::max(0.0f, available.h - margin.V() - pad.V());
+    const float flowAvail = horizontal ? availW : availH;
 
     float lineExtent = 0;   // extent along the flow axis for the current line
     float crossExtent = 0;  // extent across the flow axis (max over the line)
     float totalCross = 0;
     float maxLineExtent = 0;
-    int lines = 0;
+    int visibleCount = 0;
 
     for (auto& c : LayoutChildren()) {
-        const Size s = c->MeasureCached(Size{horizontal ? availW : 1.0e6f, horizontal ? 1.0e6f : available.h});
+        ++visibleCount;
+        const Size s = c->MeasureCached(Size{kUnboundedMeasure, kUnboundedMeasure});
         const float along = horizontal ? s.w : s.h;
         const float across = horizontal ? s.h : s.w;
-        const bool wrap = lineExtent > 0 && (lineExtent + spacing + along) > availW && horizontal;
+        const bool wrap = lineExtent > 0 && flowAvail > 0 && flowAvail < kUnboundedMeasure &&
+                          (lineExtent + spacing + along) > flowAvail;
         if (wrap) {
             totalCross += crossExtent + spacing;
             maxLineExtent = std::max(maxLineExtent, lineExtent);
             lineExtent = 0;
             crossExtent = 0;
-            ++lines;
         }
         lineExtent += (lineExtent > 0 ? spacing : 0) + along;
         crossExtent = std::max(crossExtent, across);
     }
-    totalCross += crossExtent;
+    if (visibleCount > 0) totalCross += crossExtent;
     maxLineExtent = std::max(maxLineExtent, lineExtent);
-    if (!children_.empty()) ++lines;
 
     desired_ = horizontal
         ? Size{maxLineExtent + margin.H() + pad.H(), totalCross + margin.V() + pad.V()}
@@ -2469,30 +2528,52 @@ void WrapPanel::Arrange(const Rect& finalRect) {
     const float x0 = finalRect.x + margin.l + pad.l;
     const float y0 = finalRect.y + margin.t + pad.t;
     const float availW = std::max(0.0f, finalRect.w - margin.H() - pad.H());
+    const float availH = std::max(0.0f, finalRect.h - margin.V() - pad.V());
+    const float flowAvail = horizontal ? availW : availH;
 
-    float cursor = 0;   // along the flow axis
-    float lineY = 0;    // across axis position of the current line
-    float lineCross = 0;
+    // Group visible children into lines first so every line gets a cross extent
+    // equal to its tallest item, letting cross-axis alignment and Stretch work.
+    struct Line {
+        std::vector<Widget*> items;
+        float cross = 0;
+    };
+    std::vector<Line> lines(1);
+    float cursor = 0;
     for (auto& c : LayoutChildren()) {
         const Size s = c->DesiredSize();
         const float along = horizontal ? s.w : s.h;
         const float across = horizontal ? s.h : s.w;
-        if (horizontal && cursor > 0 && (cursor + spacing + along) > availW) {
-            lineY += lineCross + spacing;
+        if (!lines.back().items.empty() && flowAvail > 0 && flowAvail < kUnboundedMeasure &&
+            (cursor + spacing + along) > flowAvail) {
+            lines.emplace_back();
             cursor = 0;
-            lineCross = 0;
         }
-        if (horizontal) c->ArrangeCached(Rect{x0 + cursor, y0 + lineY, along, across});
-        else c->ArrangeCached(Rect{x0 + lineY, y0 + cursor, across, along});
-        cursor += along + spacing;
-        lineCross = std::max(lineCross, across);
+        if (!lines.back().items.empty()) cursor += spacing;
+        lines.back().items.push_back(c.get());
+        lines.back().cross = std::max(lines.back().cross, across);
+        cursor += along;
+    }
+
+    float crossPos = 0;
+    for (const auto& line : lines) {
+        float flowPos = 0;
+        for (Widget* c : line.items) {
+            const Size s = c->DesiredSize();
+            const float along = horizontal ? s.w : s.h;
+            const Rect slot = horizontal
+                                  ? Rect{x0 + flowPos, y0 + crossPos, along, line.cross}
+                                  : Rect{x0 + crossPos, y0 + flowPos, line.cross, along};
+            ArrangeInSlot(*c, slot, horizontal, !horizontal);
+            flowPos += along + spacing;
+        }
+        crossPos += line.cross + spacing;
     }
 }
 
 void WrapPanel::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     ++PaintCount;
     const Color bg = ResolveColor(Get<Color>(SlotOf("Background")), palette);
-    if (bg.a > 0) ctx.FillRect(bounds_, bg);
+    if (bg.a > 0) ctx.FillRect(bounds_.Deflate(Get<Thickness>(SlotOf("Margin"))), bg);
 }
 
 // ---------------------------------------------------------------------------
@@ -2516,6 +2597,7 @@ Size VariableSizedWrapGrid::Measure(const Size& available) {
     int maxRow = 0;
     int maxCol = 0;
     for (size_t i = 0; i < children_.size() && i < cells.size(); ++i) {
+        if (!children_[i]->IsVisible()) continue;
         const auto& cell = cells[i];
         children_[i]->MeasureCached(Size{cellW * static_cast<float>(cell.colSpan),
                                    cellH * static_cast<float>(cell.rowSpan)});
@@ -2563,6 +2645,7 @@ std::vector<VariableSizedWrapGrid::Cell> VariableSizedWrapGrid::PlanCells(int pe
     int cursorCol = 0;
     for (size_t i = 0; i < children_.size(); ++i) {
         const Widget& c = *children_[i];
+        if (!c.IsVisible()) continue; // Collapsed takes no cell and leaves no hole.
         const int cs = std::max(1, c.SlotOf("VariableSizedWrapGrid.ColumnSpan") >= 0
                                        ? c.Get<int>(c.SlotOf("VariableSizedWrapGrid.ColumnSpan"))
                                        : 1);
@@ -2603,37 +2686,38 @@ void VariableSizedWrapGrid::Arrange(const Rect& finalRect) {
 
     const auto cells = PlanCells(perRow);
     for (size_t i = 0; i < children_.size() && i < cells.size(); ++i) {
+        if (!children_[i]->IsVisible()) continue;
         const auto& cell = cells[i];
-        children_[i]->ArrangeCached(Rect{x0 + static_cast<float>(cell.col) * cellW,
-                                   y0 + static_cast<float>(cell.row) * cellH,
-                                   cellW * static_cast<float>(cell.colSpan),
-                                   cellH * static_cast<float>(cell.rowSpan)});
+        ArrangeInSlot(*children_[i],
+                      Rect{x0 + static_cast<float>(cell.col) * cellW,
+                           y0 + static_cast<float>(cell.row) * cellH,
+                           cellW * static_cast<float>(cell.colSpan),
+                           cellH * static_cast<float>(cell.rowSpan)});
     }
 }
 
 void VariableSizedWrapGrid::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     ++PaintCount;
     const Color bg = ResolveColor(Get<Color>(SlotOf("Background")), palette);
-    if (bg.a > 0) ctx.FillRect(bounds_, bg);
+    if (bg.a > 0) ctx.FillRect(bounds_.Deflate(Get<Thickness>(SlotOf("Margin"))), bg);
 }
 
 // ---------------------------------------------------------------------------
 // Viewbox
 // ---------------------------------------------------------------------------
 Size Viewbox::Measure(const Size& available) {
+    (void)available;
     const Thickness margin = Get<Thickness>(SlotOf("Margin"));
     const Thickness pad = Get<Thickness>(SlotOf("Padding"));
-    const Size inner{std::max(0.0f, available.w - margin.H() - pad.H()),
-                     std::max(0.0f, available.h - margin.V() - pad.V())};
     float w = 0;
     float h = 0;
     for (auto& c : LayoutChildren()) {
-        const Size s = c->MeasureCached(inner);
+        // Unbounded both axes: the child measures at natural size and the box
+        // scales its rendering rather than reflowing it into the constraint.
+        const Size s = c->MeasureCached(Size{kUnboundedMeasure, kUnboundedMeasure});
         w = std::max(w, s.w);
         h = std::max(h, s.h);
     }
-    // The child keeps its natural size; the box reports what the child needs so
-    // the scale factor is known at arrange time.
     desired_ = Size{w + margin.H() + pad.H(), h + margin.V() + pad.V()};
     ApplySizeConstraints();
     return desired_;
@@ -2648,24 +2732,80 @@ void Viewbox::Arrange(const Rect& finalRect) {
                    std::max(0.0f, finalRect.h - margin.V() - pad.V())};
     for (auto& c : LayoutChildren()) {
         const Size natural = c->DesiredSize();
-        if (natural.w <= 0 || natural.h <= 0) { c->ArrangeCached(box); continue; }
-        // Uniform fit: never stretch beyond natural size, only shrink to fit.
-        const float sx = box.w > 0 ? box.w / natural.w : 1.0f;
-        const float sy = box.h > 0 ? box.h / natural.h : 1.0f;
-        const float scale = std::min({1.0f, sx, sy});
-        const float w = natural.w * scale;
-        const float h = natural.h * scale;
-        const bool stretch = Get<bool>(SlotOf("Stretch"));
-        const float cx = stretch ? box.x : box.x + (box.w - w) * 0.5f;
-        const float cy = stretch ? box.y : box.y + (box.h - h) * 0.5f;
-        c->ArrangeCached(Rect{cx, cy, w, h});
+        if (natural.w <= 0.0f || natural.h <= 0.0f) {
+            c->ArrangeCached(box);
+            continue;
+        }
+        // Child layout stays at natural size (including its Margin) anchored at
+        // the content box origin; PaintChildrenAt applies scale + centering.
+        c->ArrangeCached(Rect{box.x, box.y, natural.w, natural.h});
     }
+}
+
+void Viewbox::PaintChildrenAt(PaintCtx& ctx, const ThemePalette& palette, const Point& shift) {
+    const Thickness margin = Get<Thickness>(SlotOf("Margin"));
+    const Thickness pad = Get<Thickness>(SlotOf("Padding"));
+    // bounds_ already carries this frame's scroll shift (applied in PaintTreeAt).
+    const Rect box{std::max(0.0f, bounds_.x + margin.l + pad.l),
+                   std::max(0.0f, bounds_.y + margin.t + pad.t),
+                   std::max(0.0f, bounds_.w - margin.H() - pad.H()),
+                   std::max(0.0f, bounds_.h - margin.V() - pad.V())};
+    if (box.w <= 0.0f || box.h <= 0.0f) return;
+
+    const int stretch = Get<int>(SlotOf("Stretch")); // 0 None, 1 Fill, 2 Uniform, 3 UniformToFill
+    const int dir = Get<int>(SlotOf("StretchDirection")); // 0 UpOnly, 1 DownOnly, 2 Both
+
+    ctx.PushClip(box);
+    for (auto& c : LayoutChildren()) {
+        const Size natural = c->DesiredSize();
+        if (natural.w <= 0.0f || natural.h <= 0.0f) {
+            c->PaintTreeAt(ctx, palette, Point{shift.x + c->PaintOffset().x,
+                                               shift.y + c->PaintOffset().y});
+            continue;
+        }
+        const float sx = box.w / natural.w;
+        const float sy = box.h / natural.h;
+        float scaleX = 1.0f;
+        float scaleY = 1.0f;
+        if (stretch == 1) { scaleX = sx; scaleY = sy; }              // Fill
+        else if (stretch == 2) { scaleX = scaleY = std::min(sx, sy); } // Uniform
+        else if (stretch == 3) { scaleX = scaleY = std::max(sx, sy); } // UniformToFill
+        // None -> scaleX = scaleY = 1
+
+        auto applyDir = [](float s, int d) {
+            if (d == 0) return std::max(1.0f, s); // UpOnly: never shrink below 1
+            if (d == 1) return std::min(1.0f, s); // DownOnly: never grow above 1
+            return s;
+        };
+        scaleX = applyDir(scaleX, dir);
+        scaleY = applyDir(scaleY, dir);
+
+        // Visual offset of the scaled child inside box, computed about the
+        // child's margin-box origin (box.x, box.y), where the child sits unscaled.
+        const float offsetX = (box.w - natural.w * scaleX) * 0.5f;
+        const float offsetY = (box.h - natural.h * scaleY) * 0.5f;
+        PaintTransform t;
+        t.pivot = Point{box.x, box.y};
+        t.scaleX = scaleX;
+        t.scaleY = scaleY;
+        t.rotation = 0.0f;
+        t.translate = Point{offsetX, offsetY};
+
+        ctx.PushTransform(t);
+        // Child paints itself (and its subtree) with its own bounds_ + shift; the
+        // active transform maps them into the scaled, centred rect. Same shift
+        // composition as Widget::PaintChildrenAt.
+        c->PaintTreeAt(ctx, palette, Point{shift.x + c->PaintOffset().x,
+                                           shift.y + c->PaintOffset().y});
+        ctx.PopTransform();
+    }
+    ctx.PopClip();
 }
 
 void Viewbox::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
     ++PaintCount;
     const Color bg = ResolveColor(Get<Color>(SlotOf("Background")), palette);
-    if (bg.a > 0) ctx.FillRect(bounds_, bg);
+    if (bg.a > 0) ctx.FillRect(bounds_.Deflate(Get<Thickness>(SlotOf("Margin"))), bg);
 }
 
 // ---------------------------------------------------------------------------
@@ -2726,10 +2866,11 @@ void Expander::Arrange(const Rect& finalRect) {
     if (!expanded_) return;
     float y = finalRect.y + margin.t + headerH;
     const float x = finalRect.x + margin.l + indent;
-    const float w = std::max(0.0f, finalRect.w - margin.H() - indent);
+    const float w = std::max(0.0f, finalRect.w - margin.H() - pad.H() - indent);
+    const float bodyW = w;
     for (auto& c : LayoutChildren()) {
         const float h = c->DesiredSize().h;
-        c->ArrangeCached(Rect{x, y, w, h});
+        ArrangeInSlot(*c, Rect{x + pad.l, y, bodyW, h}, false, true);
         y += h;
     }
 }
@@ -8442,7 +8583,29 @@ void Image::OnPaint(PaintCtx& ctx, const ThemePalette& palette) {
                    std::max(0.0f, bounds_.h - margin.V())};
     if (box.w <= 0 || box.h <= 0) return;
     if (bitmap_ && bitmap_->Valid()) {
-        ctx.DrawBitmap(bitmap_.get(), box);
+        const float bw = static_cast<float>(bitmap_->width);
+        const float bh = static_cast<float>(bitmap_->height);
+        // 0 Uniform, 1 Fill, 2 None, 3 UniformToFill.
+        const int stretch = Get<int>(SlotOf("Stretch"));
+        Rect dest = box;
+        if (bw > 0.0f && bh > 0.0f) {
+            if (stretch == 0) {
+                const float s = std::min(box.w / bw, box.h / bh);
+                const float dw = bw * s;
+                const float dh = bh * s;
+                dest = Rect{box.x + (box.w - dw) * 0.5f, box.y + (box.h - dh) * 0.5f, dw, dh};
+            } else if (stretch == 2) {
+                dest = Rect{box.x + (box.w - bw) * 0.5f, box.y + (box.h - bh) * 0.5f, bw, bh};
+            } else if (stretch == 3) {
+                const float s = std::max(box.w / bw, box.h / bh);
+                const float dw = bw * s;
+                const float dh = bh * s;
+                dest = Rect{box.x + (box.w - dw) * 0.5f, box.y + (box.h - dh) * 0.5f, dw, dh};
+            }
+        }
+        ctx.PushClip(box);
+        ctx.DrawBitmap(bitmap_.get(), dest);
+        ctx.PopClip();
         return;
     }
     // Placeholder: a muted fill with a diagonal, so an unloaded image is visible while

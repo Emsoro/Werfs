@@ -656,6 +656,51 @@ bool ParseNumberLiteral(std::string_view s, double& out) {
     return true;
 }
 
+bool EqualsIgnoreCaseAscii(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        char ca = a[i];
+        char cb = b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = static_cast<char>(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = static_cast<char>(cb - 'A' + 'a');
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
+bool IsSizeDimensionProp(const std::string& name) {
+    return name == "Width" || name == "Height" || name == "MinWidth" || name == "MinHeight" ||
+           name == "MaxWidth" || name == "MaxHeight";
+}
+
+bool IsGridTrackSpec(std::string_view text) {
+    // Grammar shared with Grid's ParseGridLengths: tokens separated by commas
+    // or spaces, each Auto | * | non-negative number | non-negative weight*.
+    // An empty spec is allowed (Grid falls back to its default track).
+    std::string token;
+    auto validToken = [](const std::string& tok) {
+        if (tok.empty()) return true;
+        std::string low;
+        for (char c : tok) {
+            low.push_back(static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c));
+        }
+        if (low == "auto" || low == "*") return true;
+        if (low.back() == '*') low.pop_back();
+        if (low.empty()) return true; // trailing '*' after a bare '*' segment
+        double v = 0;
+        return ParseNumberLiteral(low, v) && v >= 0.0;
+    };
+    for (char c : text) {
+        if (c == ',' || c == ' ' || c == '\t') {
+            if (!validToken(token)) return false;
+            token.clear();
+        } else {
+            token += c;
+        }
+    }
+    return validToken(token);
+}
+
 bool ParseBoolLiteral(std::string_view s, bool& out) {
     if (s == "True" || s == "true" || s == "1") {
         out = true;
@@ -1766,9 +1811,22 @@ bool ConvertLiteral(std::string_view literal, const PropertyDescriptor& desc, Va
         out = Value::Null();
         return true;
     case VType::Text:
+        if (desc.name == "ColumnDefinitions" || desc.name == "RowDefinitions") {
+            if (!text.empty() && text.front() != '{' && !IsGridTrackSpec(text)) {
+                error = "'" + text + "' is not a valid " + desc.name +
+                        " (tokens: Auto, *, number, or weight* separated by commas/spaces)";
+                return false;
+            }
+        }
         out = Value::Text(Utf8ToWide(literal));
         return true;
     case VType::Number: {
+        // WAML literal convenience matching WPF's Width="Auto": mapped to the
+        // engine's 0 = unset sentinel, restricted to size properties only.
+        if (IsSizeDimensionProp(desc.name) && EqualsIgnoreCaseAscii(text, "auto")) {
+            out = Value::Number(0);
+            return true;
+        }
         double v = 0;
         if (!ParseNumberLiteral(text, v)) {
             error = "'" + text + "' is not a valid number";
@@ -1803,6 +1861,13 @@ bool ConvertLiteral(std::string_view literal, const PropertyDescriptor& desc, Va
             error = "'" + text + "' is not a valid Thickness (1, 2 or 4 numbers)";
             return false;
         }
+        if (desc.name == "Padding" || desc.name == "BorderThickness") {
+            if (t.l < 0 || t.t < 0 || t.r < 0 || t.b < 0) {
+                error = "'" + text + "' is not a valid " + desc.name +
+                        " (negative values are only allowed on Margin)";
+                return false;
+            }
+        }
         out = Value::MakeThickness(t);
         return true;
     }
@@ -1810,6 +1875,14 @@ bool ConvertLiteral(std::string_view literal, const PropertyDescriptor& desc, Va
         const auto& names = desc.enumNames;
         for (size_t i = 0; i < names.size(); ++i) {
             if (names[i] == text) {
+                out = Value::Enum(static_cast<int64_t>(i));
+                return true;
+            }
+        }
+        // Case-insensitive fallback so "uniform", "horizontal", "left" work
+        // like XAML in WPF / WinUI, while exact names always win ties.
+        for (size_t i = 0; i < names.size(); ++i) {
+            if (EqualsIgnoreCaseAscii(names[i], text)) {
                 out = Value::Enum(static_cast<int64_t>(i));
                 return true;
             }

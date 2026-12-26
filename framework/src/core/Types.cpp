@@ -68,8 +68,8 @@ static void AddLayoutProps(TypeInfo& t) {
     // Both axes exist as enums rather than booleans: "centre" is not expressible as
     // "not left and not right", and a panel that honours one but not the other is a
     // defect the author cannot work around.
-    t.EnumProp("HorizontalAlignment", {"Stretch", "Left", "Center", "Right"}, 0, 0);
-    t.EnumProp("VerticalAlignment", {"Stretch", "Top", "Center", "Bottom"}, 0, 0);
+    t.EnumProp("HorizontalAlignment", {"Stretch", "Left", "Center", "Right"}, 0, AffectsMeasure);
+    t.EnumProp("VerticalAlignment", {"Stretch", "Top", "Center", "Bottom"}, 0, AffectsMeasure);
 
     // Panel-placement properties. These are written on the CHILD
     // (Grid.Row="1"), so they must exist on every widget that can be a child,
@@ -82,6 +82,10 @@ static void AddLayoutProps(TypeInfo& t) {
     t.Prop("Grid.ColumnSpan", VType::Number, Value::Number(1), AffectsMeasure);
     t.Prop("Canvas.Left", VType::Number, Value::Number(0), AffectsMeasure);
     t.Prop("Canvas.Top", VType::Number, Value::Number(0), AffectsMeasure);
+    // Canvas.Right / Bottom default to -1 = "unset", so Left+Right or Top+Bottom
+    // together stretch the child; negative offsets are not a Canvas idiom.
+    t.Prop("Canvas.Right", VType::Number, Value::Number(-1), AffectsMeasure);
+    t.Prop("Canvas.Bottom", VType::Number, Value::Number(-1), AffectsMeasure);
     t.Prop("VariableSizedWrapGrid.ColumnSpan", VType::Number, Value::Number(1), AffectsMeasure);
     t.Prop("VariableSizedWrapGrid.RowSpan", VType::Number, Value::Number(1), AffectsMeasure);
     // RelativePanel anchors, for the same reason as Grid.Row: they are written on the
@@ -655,6 +659,7 @@ void TypeRegistry::RegisterBuiltins() {
         AddLayoutProps(*t);
         t->Prop("ItemWidth", VType::Number, Value::Number(120), AffectsMeasure);
         t->Prop("ItemHeight", VType::Number, Value::Number(90), AffectsMeasure);
+        t->Prop("Padding", VType::Thickness, Value::MakeThickness(Thickness{}), AffectsMeasure);
         t->Prop("Background", VType::Color, Value::MakeColor(Color{0, 0, 0, 0, Token::None}),
                 AffectsRender, BindingMode::OneWay, true, true);
 
@@ -665,7 +670,10 @@ void TypeRegistry::RegisterBuiltins() {
                                             []() -> WidgetPtr { return std::make_shared<Viewbox>(); });
         t->SetContentProperty("Child");
         AddLayoutProps(*t);
-        t->Prop("Stretch", VType::Bool, Value::Bool(false), AffectsMeasure);
+        // Standard WPF / WinUI Stretch enum (was a Bool where true merely meant
+        // "align top-left"). Indices: 0 None, 1 Fill, 2 Uniform (default), 3 UniformToFill.
+        t->EnumProp("Stretch", {"None", "Fill", "Uniform", "UniformToFill"}, 2, AffectsMeasure);
+        t->EnumProp("StretchDirection", {"UpOnly", "DownOnly", "Both"}, 2, AffectsMeasure);
         t->Prop("Background", VType::Color, Value::MakeColor(Color{0, 0, 0, 0, Token::None}),
                 AffectsRender, BindingMode::OneWay, true, true);
         add(t);
@@ -699,6 +707,7 @@ void TypeRegistry::RegisterBuiltins() {
         t->Prop("Background", VType::Color, Value::MakeColor(Color{0, 0, 0, 0, Token::None}),
                 AffectsRender, BindingMode::OneWay, true, true);
         t->Prop("ShowScrollBar", VType::Bool, Value::Bool(true), AffectsRender);
+        t->Prop("ScrollOffset", VType::Number, Value::Number(0), 0, BindingMode::TwoWay);
         add(t);
     }
     {
@@ -1180,7 +1189,7 @@ void TypeRegistry::RegisterBuiltins() {
         t->Prop("Source", VType::Text, Value::Text(L""), AffectsMeasure | AffectsRender);
         // 0 = Uniform (keep the aspect ratio), 1 = Fill (stretch). The default keeps the
         // ratio because a squashed photo is the most visible layout bug a picture can have.
-        t->EnumProp("Stretch", {"Uniform", "Fill", "None"}, 0, AffectsMeasure);
+        t->EnumProp("Stretch", {"Uniform", "Fill", "None", "UniformToFill"}, 0, AffectsMeasure);
         add(t);
     }
     {

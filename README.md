@@ -4,7 +4,7 @@
 
 用声明式的 WAML 描述界面，用 C++20 编写逻辑，用 MVVM 连接两者。所有渲染、布局、输入、焦点都由自研的 C++ 引擎完成 —— 没有 WebView、没有 .NET、没有 Qt、没有 JS 引擎。产物是单文件 exe。
 
-> 版本 **0.23.1.0** · MIT · Windows 10/11 x64
+> 版本 **0.24.0.0** · MIT · Windows 10/11 x64
 
 **扫码进群交流**
 
@@ -69,10 +69,10 @@ Windows 上做原生界面，传统有两条路：Win32 裸写（繁琐、易错
 
 | 类别 | 控件 |
 |---|---|
-| 布局 | `Grid`（行列 + 跨行跨列）· `StackPanel` · `WrapPanel` · `VariableSizedWrapGrid` · `Canvas` · `Viewbox` · `Expander` · `Splitter`（可拖分隔条，`Value` 双向） · `Border` · `Page` · `ScrollViewer` |
+| 布局 | `Grid`（行列 + 跨行跨列，`RowDefinitions`/`ColumnDefinitions` 编译期校验）· `StackPanel` · `WrapPanel`（横/纵双向换行）· `VariableSizedWrapGrid`（`Padding`、跳过 `Collapsed`）· `Canvas`（`Left`/`Top`/`Right`/`Bottom`）· `Viewbox`（`Stretch` + `StretchDirection` 真视觉缩放）· `Expander` · `Splitter`（可拖分隔条，`Value` 双向） · `Border` · `Page` · `ScrollViewer`（`Padding` + `ScrollOffset` 双向可绑定） |
 | 文本 | `RichText` + `Run`（一段文字多个 span：粗体/颜色/等宽/行内代码，共用一次换行）· `TextBlock`（`TextWrapping="Wrap"`、`TextTrimming="None\|CharacterEllipsis"`、`LineHeight`）· `TextBox`（`AcceptsReturn` 多行、`TextWrapping="NoWrap\|Wrap"` 显式换行开关、溢出时内置竖滚动条 + 滚轮/拖动、`AutoScroll="None\|ToEnd"`（`ToEnd` 为粘性跟随：在底部时跟最新行，向上滚即脱离，回到底部重新跟随）、`ScrollOffset` 双向可绑定、鼠标点选/拖拽选区、`Ctrl+A/C/X/V`、`Background`/`BorderThickness`） |
 | 输入 | `Button` · `CheckBox` · `RatingControl`（星级评分） · `BreadcrumbBar`（可点击路径） |
-| 图像 | `Image`（可注入解码器）· `SvgImage`（内置 SVG 光栅化）· `PersonPicture` |
+| 图像 | `Image`（可注入解码器，`Stretch`：`Uniform`/`Fill`/`None`/`UniformToFill`）· `SvgImage`（内置 SVG 光栅化）· `PersonPicture` |
 | 状态 | `ProgressBar` · `ProgressRing` · `LoadingSpinner`（四种等待动画） |
 | 集合 | `ListBox` + `DataTemplate` · `VariableList`（**可变行高**虚拟列表，行高由模型 `RowHeight` 给出） · `TreeView`（层级/展开/选中） · `TabView`（切换/关闭/新建） |
 | 外壳 | `MenuBar` · `MenuBarItem` · `MenuFlyout` · `MenuFlyoutItem` · `MenuFlyoutSubItem` · `MenuFlyoutSeparator` · `CommandBar` · `AppBarButton` · `AppBarSeparator` · `AppBarToggleButton` · `ContentDialog` · `StatusBar`（分段状态栏：子项从左流式排布，`HorizontalAlignment="Right"` 的子项贴右边；放不下时**收窄**而非换行（配合 `TextTrimming` 省略），可选分隔线） · `FindReplaceBar`（查找/替换条，由 `TextBox`+`ToggleButton`+`Button` **组合**而成：`Query`/`Replacement`/`MatchCase`/`WholeWord`/`UseRegex` 双向、`StatusText` 文案、`FindNextCommand`/`FindPreviousCommand`/`ReplaceCommand`/`ReplaceAllCommand`/`CloseCommand` 命令槽，`ShowReplace` 折叠替换行、`IsReadOnly` 只禁用替换，Esc 关闭；查找策略留在应用侧） · `FileTreeView`（文件树：模型来自 `FileTreeModel` + 可注入的 `IFileSystem`，扩展名过滤、懒展开、`OnOpen`/`OnContextMenuRequest`） · `OutlineView`（大纲：`OutlineEntry{text, level, line}` 列表，按层级缩进，点击回报行号） |
@@ -89,7 +89,16 @@ Windows 上做原生界面，传统有两条路：Win32 裸写（繁琐、易错
 </Grid>
 ```
 
-`ColumnDefinitions` 支持 `Auto` / `1*` / `80`，大小写不敏感；`Canvas.Left`/`Top` 做绝对定位；`VariableSizedWrapGrid.ColumnSpan`/`RowSpan` 做混合尺寸贴片。
+`ColumnDefinitions` / `RowDefinitions` 支持 `Auto` / `*` / `1.5*` / `80`，逗号或空格分隔，大小写不敏感；未知 token（如 `Aotu`）在编译期报 `WAML0104` 而不是静默退化成均分星号列。
+
+**布局契约（对齐 WPF / WinUI 3，完整改进记录见 `LAYOUT_PLAN.md`）**：
+
+- **统一子槽位解析**：容器给子元素分配外边距框槽位，先扣除子元素 `Margin`，再解析显式 `Width`/`Height`（**显式尺寸覆盖 `Stretch`**，此时按起始侧对齐）与 `Min*`/`Max*`（均为内容尺寸语义），最后按 `HorizontalAlignment`/`VerticalAlignment` 定位。`Bounds()` 保持外边距框约定，控件 `OnPaint` 扣除 `Margin` 后精确落在可视矩形上。
+- **失效与无界测量**：`HorizontalAlignment`/`VerticalAlignment` 带 `AffectsMeasure`，运行时修改会触发布局；相同值重复写入槽位不会递增 `LayoutEpoch`（仍通知 TwoWay 观察者）。`StackPanel` 主轴、`WrapPanel` 流向、`Canvas` 与 `Viewbox` 双向按无界约束测量子元素。
+- **`Grid` 默认行定义**：Werfs 默认 `RowDefinitions="Auto"`（内容高度行），这是与 WPF 默认 `"*"` 的**有意差异**，用于兼容大量省略 `RowDefinitions` 的既有标记；需要均分整页高度时请显式写 `RowDefinitions="*"`。
+- **面板细节**：`StackPanel` 主轴按自然尺寸堆叠；`WrapPanel` 垂直方向也会换行并按行取最大交叉尺寸；`VariableSizedWrapGrid` 支持 `Padding` 并跳过 `Visibility="Collapsed"`；`ScrollViewer` 的 `Padding` 同时作用于视口、滚动条、裁剪与命中测试，`ScrollOffset` 可双向绑定；`Viewbox` 保持子元素自然布局尺寸，通过绘制变换缩放（含文字），`Stretch` 默认 `Uniform`，`StretchDirection` 默认 `Both`；`Canvas` 同时指定 `Left`+`Right` 或 `Top`+`Bottom` 且子元素无显式尺寸时拉伸子元素。
+- **命中测试**：面板自身 `Background` 非透明（非 `Token::None` 或 alpha > 0）时认领空白区域点击；默认透明背景面板继续透传。`Page` 默认带 `AppBackground`，因此页面空白处由 `Page` 认领。
+- **WAML 字面量规范**：枚举字面量大小写不敏感（精确大小写优先）；`Width`/`Height`/`MinWidth`/`MinHeight`/`MaxWidth`/`MaxHeight` 接受 `"Auto"`（映射为框架的 0 = 未设置哨兵；其余数值属性如 `Opacity="Auto"` 仍报错；真正的 `Width="0"` 零尺寸语义暂不支持，需要隐藏请用 `Visibility="Collapsed"`）；`Padding` 与 `BorderThickness` 拒绝负值，`Margin` 允许负值。
 
 ---
 
@@ -154,7 +163,7 @@ pwsh -File build.ps1 all
 
 单一来源，CI 可用同名环境变量覆盖：
 
-当前默认版本为 `0.23.1.0`。CI 可用同名环境变量覆盖任意字段：
+当前默认版本为 `0.24.0.0`。CI 可用同名环境变量覆盖任意字段：
 
 ```powershell
 $env:WUI_VERSION_BUILD = '1'
@@ -744,11 +753,44 @@ demo.waml(12,5): error WAML0102: 'wui/TextBlock' has no property 'Txt' (did you 
 
 ---
 
+## 下游消费项目
+
+以下五个实际应用项目均以**源码方式直接引用本仓库**（默认同级目录 `../Werfs`，无 vendored 副本），是 Werfs 布局与 WAML 变更的真实消费方。修改 Werfs 核心布局或标记解析规则后，除本仓库测试外，必须保证这些项目仍能编译通过并跑通各自自测。
+
+| 消费项目 | 简介与版本 | 引用 Werfs 的方式与覆盖入口 | 同步构建与自测命令（在各自项目根目录执行） |
+|---|---|---|---|
+| **Vokonote** | 离线同声传译（v1.4.1） | 默认 `..\Werfs`；`-WuiRoot <path>` 参数或 CMake `WUI_ROOT` 覆盖 | `pwsh -File build.ps1 -SelfTest`（默认 Release，执行 `Vokonote.exe --selftest`） |
+| **Rocpaint** | 图片浏览与编辑工具（v1.0.3，`/MT` 静态链接） | 默认 `..\Werfs`；环境变量 `WERFS_DIR` 覆盖 | `pwsh -File build.ps1 release -Run`（`-Run` 执行 `Rocpaint.exe --selftest`） |
+| **Jmark** | 原生 Markdown 编辑器（v2.4.8，UI 以 C++ 自绘控件为主，自定义 `RootWidget::Arrange` 直接调用子控件 `Arrange`） | 默认 `..\Werfs`；`-WERFS_ROOT <path>` 参数或 CMake `WERFS_ROOT` 覆盖 | `pwsh -File build.ps1 -Tests`（Release 构建并运行 `build\release\JmarkTests.exe`） |
+| **Earthvo** | 本地语音合成工作台（v1.1.0，MOSS + Kokoro ONNX） | 脚本默认取 `..\Werfs`；CMake 缓存变量 `WUI_ROOT` 可覆盖 | `pwsh -File build.ps1 -Config Release`（或默认 `Debug`），然后在 `build\<Config>\` 下运行 `Earthvo.exe --selftest`（会写 `selftest.log` 并自动退出；**不要加 `-Run`**，那会只启动 GUI；注意 `--selftest` 会先跑 ONNX 后端冒烟测试再进入宿主自测） |
+| **PentPDF** | PDF / Office 阅读器（v1.6.0，静态 PDFium，支持 PDF/DOCX/XLSX/EPUB） | 默认 `..\Werfs`；环境变量 `WERFS_DIR` 覆盖 | `pwsh -File build.ps1 release -Run`（执行 `PentPDF.exe --selftest`；**严禁 `--printtest`**，它会向系统真实提交打印任务） |
+
+### 下游同步约定
+
+1. **源码级同步**：五个项目直接编译 `Werfs` 的 `framework/src` 源码或链接本仓库 `lunasvg`，Werfs 头文件或布局行为改动后需**重新全量构建**对应项目（头文件改动会使增量时间戳签名失效）。
+2. **兼容性保护决策**（本次布局对齐中为下游刻意保留的行为）：
+   - `Grid` 默认 `RowDefinitions` 保持 `"Auto"`：下游有 50+ 处 `<Grid>` 省略 `RowDefinitions` 并依赖内容高度行。
+   - `Image` 的 `Stretch` 枚举新值 `UniformToFill` 追加在**末尾**，不改变既有 `0/1/2` 索引。
+   - 保留 `Measure` 返回含 `Margin` 的 `DesiredSize`、`Bounds()` 为外边距框，使 Jmark 等直接调用 `Arrange(Rect)` 的自绘代码无需重写。
+   - 新引入的字面量限制（`Grid` 轨道拼写校验、负 `Padding` 拒绝）在五个项目的全部 `.waml` 中经扫描均无违规用法。
+3. **验证清单**：五个项目**串行**构建（避免并发 MSVC / CMake 构建相互干扰或同时写 `Werfs\build`），逐一检查退出码与 selftest 输出（`SELFTEST OK` 或测试全绿）；若某处布局因「显式 `Width` 覆盖 `Stretch`」等纠偏出现非预期拉伸，优先最小化修正该处标记（去掉冗余 `Width` 或显式声明期望对齐），不回退引擎统一契约。
+4. **最近一次全量同步记录（`0.24.0.0`）**：上述五个项目全部重新编译并跑通自测，且**无需修改任何下游受版本控制的源码或 `.waml` 文件**——Vokonote `--selftest` 退出码 0（`RunSample returned 0`）、Rocpaint `selftest exit=0`、Jmark `JmarkTests` **179/179** 通过、Earthvo `--selftest` `SELFTEST OK`（退出码 0，`binding errors: 0`）、PentPDF `selftest exit=0`。
+
+## 版本更新记录
+
+### 0.24.0.0
+
+- **布局契约对齐 WPF / WinUI 3**：新增统一子槽位解析 `Widget::ArrangeInSlot` 并接入 `Grid`、`StackPanel`、`Border`、`Page`、`WrapPanel`、`Canvas`、`Expander` 与基础 `Widget`；显式 `Width`/`Height` 覆盖 `Stretch`（退化为起始侧对齐），`Min*`/`Max*` 与 `Margin` 统一按内容框语义换算；`HorizontalAlignment`/`VerticalAlignment` 加上 `AffectsMeasure`，相同值重复写槽位不再递增 `LayoutEpoch`。
+- **面板与控件行为**：`StackPanel` 主轴、`WrapPanel` 流向、`Canvas` 与 `Viewbox` 双向按无界约束测量；`WrapPanel` 垂直方向支持换行与交叉轴对齐；`VariableSizedWrapGrid` 支持 `Padding` 并跳过 `Collapsed`；`ScrollViewer` 全面支持 `Padding` 并新增 TwoWay 可绑定 `ScrollOffset`；`Viewbox` 从「Bool 拉伸 + 缩小子布局」改为标准 `Stretch`（`None`/`Fill`/`Uniform`/`UniformToFill`）+ `StretchDirection`（`UpOnly`/`DownOnly`/`Both`）的**真实绘制缩放**（子布局保持自然尺寸，文字随之缩放）；`Image` 按 `Stretch` 计算目标矩形（新增 `UniformToFill` 追加在枚举末尾）；`TextBlock` 在最终 `Arrange` 宽度与测量宽度不同时重新换行；非透明 `Background` 面板认领空白区域点击。
+- **WAML 字面量规范**：枚举字面量支持大小写不敏感；`Width`/`Height`/`Min*`/`Max*` 支持 `"Auto"`（映射为未设置 0）；`Padding`/`BorderThickness` 拒绝负值；`Grid` 的 `RowDefinitions`/`ColumnDefinitions` 未知 token 在编译期报 `WAML0104`；新增 `Canvas.Right`/`Canvas.Bottom` 及同时指定时的拉伸布局。
+- **下游同步与文档**：新增 `LAYOUT_PLAN.md`，README 新增「下游消费项目」章节记录 Vokonote、Rocpaint、Jmark、Earthvo、PentPDF 五个项目的引用/覆盖机制与同步自测方式，并全量实测五个项目均无需改动源码即通过构建与自测。测试总数由 349 增至 **362**（全部通过）。
+
 ## 文档
 
 | 文件 | 内容 |
 |---|---|
 | `CODE_PLAN.md` | 实施计划 + 技术验证报告：架构决策、迭代路线、风险登记、缺陷复盘 |
+| `LAYOUT_PLAN.md` | 布局规范对齐计划：WPF/WinUI 3 差距盘点、P0/P1/P2 改进项、非破坏兼容决策、下游同步与验收标准 |
 | `samples/basic/Basic.waml` | 五个基础控件，单一数据源 |
 | `samples/animation/Animation.waml` | 四种主流等待动画，共用一个注入式时钟 |
 | `samples/showcase/Showcase.waml` | 无边框窗口的自绘标题栏、RichText 富文本、可拖分栏、可变行高虚拟列表 |

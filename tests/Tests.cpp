@@ -2692,19 +2692,23 @@ TEST("viewbox: shrinks oversized content to fit") {
     DiagnosticBag bag;
     auto doc = CompileWaml(
         "<Page><Viewbox Height=\"100\">"
-        "<Border Width=\"200\" Height=\"200\"/>"
+        "<Border Width=\"200\" Height=\"200\" Background=\"Accent\"/>"
         "</Viewbox></Page>",
         ParseOptions{"vb.waml"}, bag);
     CHECK(doc != nullptr);
     if (!doc) return;
     WidgetPtr root = doc->Instantiate(&g_fakeText);
     Widget* panel = root->Children()[0].get();
-    panel->ForceLayout(Size{100, 200});
+    panel->ForceLayout(Size{100, 100});
     auto& kids = panel->Children();
     CHECK(kids.size() == 1);
-    // Uniform scale to fit 100x100 -> 0.5 of the 200x200 child.
-    CHECK(kids[0]->Bounds().w == 100.0f);
-    CHECK(kids[0]->Bounds().h == 100.0f);
+    // Viewbox keeps the child's layout size at natural (200x200) and scales the
+    // painted subtree by 0.5 into the 100x100 box, like WPF / WinUI Viewbox.
+    CHECK(kids[0]->Bounds().w == 200.0f);
+    CHECK(kids[0]->Bounds().h == 200.0f);
+    RecordingPaintContext ctx;
+    panel->PaintTree(ctx, LightPalette());
+    CHECK(ctx.Text().find("fill 0.00 0.00 100.00 100.00") != std::string::npos);
 }
 
 TEST("grid: auto column sizes to content") {
@@ -9438,6 +9442,386 @@ TEST("expander: literal IsExpanded and keyboard toggle stay in sync") {
     vm->Open.Set(false);
     CHECK(!keyboard->IsExpanded());
     CHECK(keyboard->DesiredSize().h <= keyboard->HeaderBounds().h + 0.01);
+}
+
+// ---------------------------------------------------------------------------
+// Layout contract alignment (WPF / WinUI 3): slot resolution, unbounded measure,
+// container rules, literal validation.
+// ---------------------------------------------------------------------------
+
+TEST("layout: explicit Width overrides Stretch and Margin lands once") {
+    DiagnosticBag bag;
+    auto doc = Compile(
+        "<Page><Grid><Border x:Name=\"c\" Width=\"80\" Height=\"30\" Margin=\"10\" "
+        "Background=\"Accent\"/></Grid></Page>",
+        bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{400, 300});
+    Widget* c = root->FindByName("c");
+    CHECK(c != nullptr);
+    if (!c) return;
+    // Visual box is 80x30 at (10,10); margin-box Bounds is 100x50 at (0,0).
+    CHECK_NEAR(c->Bounds().w, 100.0, 0.01);
+    CHECK_NEAR(c->Bounds().h, 50.0, 0.01);
+    RecordingPaintContext rec;
+    root->PaintTree(rec, LightPalette());
+    CHECK(rec.Text().find("fill 10.00 10.00 80.00 30.00") != std::string::npos);
+
+    // MaxWidth also caps a Stretch child.
+    auto doc2 = Compile(
+        "<Page><Grid RowDefinitions=\"*\"><Border x:Name=\"m\" MaxWidth=\"120\" "
+        "Background=\"Accent\"/></Grid></Page>",
+        bag);
+    CHECK(doc2 != nullptr);
+    if (!doc2) return;
+    WidgetPtr root2 = doc2->Instantiate(&g_fakeText);
+    root2->ForceLayout(Size{400, 300});
+    RecordingPaintContext rec2;
+    root2->PaintTree(rec2, LightPalette());
+    CHECK(rec2.Text().find("fill 0.00 0.00 120.00 300.00") != std::string::npos);
+}
+
+TEST("layout: Border alignment and Margin position child from inner content box") {
+    DiagnosticBag bag;
+    auto doc = Compile(
+        "<Page><Border Width=\"200\" Height=\"100\" Padding=\"10\">"
+        "<Border x:Name=\"c\" Width=\"40\" Height=\"20\" Margin=\"5\" "
+        "HorizontalAlignment=\"Right\" VerticalAlignment=\"Bottom\" Background=\"Accent\"/>"
+        "</Border></Page>",
+        bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{400, 300});
+    Widget* c = root->FindByName("c");
+    CHECK(c != nullptr);
+    if (!c) return;
+    // Content slot is (10,10) size 180x80; child avail after Margin is 170x70.
+    // dx = 170 - 40 = 130 -> margin-box x = 10 + 130 = 140; visual x = 145.
+    CHECK_NEAR(c->Bounds().x, 140.0, 0.01);
+    CHECK_NEAR(c->Bounds().w, 50.0, 0.01);
+    RecordingPaintContext rec;
+    root->PaintTree(rec, LightPalette());
+    CHECK(rec.Text().find("fill 145.00 65.00 40.00 20.00") != std::string::npos);
+}
+
+TEST("layout: HorizontalAlignment invalidates layout and same-value write does not") {
+    DiagnosticBag bag;
+    auto doc = Compile(
+        "<Page><Grid><Border x:Name=\"c\" Width=\"50\" Height=\"20\" "
+        "HorizontalAlignment=\"Left\" Background=\"Accent\"/></Grid></Page>",
+        bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{200, 100});
+    Widget* c = root->FindByName("c");
+    CHECK(c != nullptr);
+    if (!c) return;
+    CHECK_NEAR(c->Bounds().x, 0.0, 0.01);
+    c->ClearDirty();
+
+    const uint64_t epochBefore = Widget::LayoutEpoch;
+    c->SetSlotValue(c->SlotOf("HorizontalAlignment"), Value::Enum(1)); // Left again
+    CHECK(Widget::LayoutEpoch == epochBefore);
+    CHECK(!c->LayoutDirty());
+
+    // Real change: Center (enum index 2).
+    c->SetSlotValue(c->SlotOf("HorizontalAlignment"), Value::Enum(2));
+    CHECK(Widget::LayoutEpoch > epochBefore);
+    CHECK(c->LayoutDirty());
+    root->ForceLayout(Size{200, 100});
+    CHECK_NEAR(c->Bounds().x, 75.0, 0.01);
+}
+
+TEST("layout: StackPanel main axis unbounded and cross-axis explicit size wins") {
+    DiagnosticBag bag;
+    auto doc = Compile(
+        "<Page><StackPanel Orientation=\"Vertical\">"
+        "<Border x:Name=\"a\" Width=\"80\" Height=\"20\" Background=\"Accent\"/>"
+        "<TextBox x:Name=\"tb\" Width=\"90\" Height=\"30\"/>"
+        "</StackPanel></Page>",
+        bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{500, 400});
+    Widget* a = root->FindByName("a");
+    Widget* tb = root->FindByName("tb");
+    CHECK(a != nullptr);
+    CHECK(tb != nullptr);
+    if (!a || !tb) return;
+    // Explicit Width wins over cross-axis Stretch; next child starts at y=20.
+    CHECK_NEAR(a->Bounds().w, 80.0, 0.01);
+    CHECK_NEAR(tb->Bounds().y, 20.0, 0.01);
+    CHECK_NEAR(tb->Bounds().h, 30.0, 0.01);
+}
+
+TEST("wrappanel: vertical orientation wraps into columns") {
+    DiagnosticBag bag;
+    auto doc = Compile(
+        "<Page><WrapPanel Orientation=\"Vertical\" Height=\"130\" Width=\"200\">"
+        "<Border Width=\"30\" Height=\"60\" Background=\"Accent\"/>"
+        "<Border Width=\"30\" Height=\"60\" Background=\"Accent\"/>"
+        "<Border Width=\"30\" Height=\"60\" Background=\"Accent\"/>"
+        "</WrapPanel></Page>",
+        bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{200, 200});
+    Widget* wp = root->ChildAt(0);
+    CHECK(wp != nullptr);
+    if (!wp || wp->Children().size() < 3) return;
+    CHECK_NEAR(wp->Children()[1]->Bounds().x, 0.0, 0.01);
+    CHECK_NEAR(wp->Children()[1]->Bounds().y, 60.0, 0.01);
+    CHECK_NEAR(wp->Children()[2]->Bounds().x, 30.0, 0.01);
+    CHECK_NEAR(wp->Children()[2]->Bounds().y, 0.0, 0.01);
+}
+
+TEST("variablesizedwrapgrid: Padding insets cells and Collapsed leaves no hole") {
+    DiagnosticBag bag;
+    auto doc = Compile(
+        "<Page><VariableSizedWrapGrid ItemWidth=\"50\" ItemHeight=\"50\" Padding=\"10\">"
+        "<Border Visibility=\"Collapsed\"/>"
+        "<Border x:Name=\"b1\" Background=\"Accent\"/>"
+        "</VariableSizedWrapGrid></Page>",
+        bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{200, 200});
+    Widget* b1 = root->FindByName("b1");
+    CHECK(b1 != nullptr);
+    if (!b1) return;
+    CHECK_NEAR(b1->Bounds().x, 10.0, 0.01);
+    CHECK_NEAR(b1->Bounds().y, 10.0, 0.01);
+    CHECK_NEAR(b1->Bounds().w, 50.0, 0.01);
+    CHECK_NEAR(b1->Bounds().h, 50.0, 0.01);
+}
+
+TEST("scrollviewer: Padding insets viewport and TwoWay ScrollOffset syncs both ways") {
+    struct ScrollVm final : ObservableObject {
+        ScrollVm() { Make("Pos", Pos); }
+        ObservableProperty<double> Pos{"Pos", 0.0};
+    };
+    DiagnosticBag bag;
+    auto doc = Compile(
+        "<Page><ScrollViewer Height=\"100\" Padding=\"10\" "
+        "ScrollOffset=\"{Binding Pos, Mode=TwoWay}\">"
+        "<StackPanel><Border Height=\"200\" Background=\"Accent\"/></StackPanel>"
+        "</ScrollViewer></Page>",
+        bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    auto vm = std::make_shared<ScrollVm>();
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->SetDataContext(std::static_pointer_cast<RefObject>(vm));
+    root->ForceLayout(Size{300, 300});
+    auto* sv = dynamic_cast<ScrollViewer*>(root->ChildAt(0));
+    CHECK(sv != nullptr);
+    if (!sv) return;
+    CHECK_NEAR(sv->MaxScroll(), 120.0, 0.5); // content 200, viewport 100 - 20 padding = 80
+
+    sv->ScrollTo(50.0f);
+    CHECK_NEAR(sv->ScrollOffset(), 50.0, 0.01);
+    CHECK_NEAR(vm->Pos.Get(), 50.0, 0.01);
+
+    vm->Pos.Set(80.0);
+    CHECK_NEAR(sv->ScrollOffset(), 80.0, 0.01);
+
+    RecordingPaintContext rec;
+    root->PaintTree(rec, LightPalette());
+    CHECK(rec.Text().find("pushclip 10.00 10.00 280.00 80.00") != std::string::npos);
+}
+
+TEST("viewbox: Stretch enum and StretchDirection control scale-up and centering") {
+    DiagnosticBag bag;
+    auto doc = Compile(
+        "<Page><Viewbox Width=\"300\" Height=\"300\" Stretch=\"Uniform\">"
+        "<Border Width=\"100\" Height=\"100\" Background=\"Accent\"/>"
+        "</Viewbox></Page>",
+        bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{300, 300});
+    Widget* vbox = root->ChildAt(0);
+    CHECK(vbox != nullptr);
+    if (!vbox || vbox->Children().empty()) return;
+    Widget* child = vbox->ChildAt(0);
+    // Natural layout size stays 100x100 even though paint scales 3x.
+    CHECK_NEAR(child->Bounds().w, 100.0, 0.01);
+    RecordingPaintContext rec;
+    vbox->PaintTree(rec, LightPalette());
+    CHECK(rec.Text().find("fill 0.00 0.00 300.00 300.00") != std::string::npos);
+
+    // DownOnly forbids scaling above 1 -> 1x child centred at (100,100).
+    vbox->SetSlotValue(vbox->SlotOf("StretchDirection"), Value::Enum(1));
+    RecordingPaintContext rec2;
+    vbox->PaintTree(rec2, LightPalette());
+    CHECK(rec2.Text().find("fill 100.00 100.00 100.00 100.00") != std::string::npos);
+
+    // UpOnly refuses to shrink below 1x: a 600x600 child in a 300x300 box stays
+    // 600 wide and overflows symmetrically (centred at -150), then is clipped.
+    vbox->SetSlotValue(vbox->SlotOf("StretchDirection"), Value::Enum(0));
+    vbox->SetSlotValue(vbox->SlotOf("Stretch"), Value::Enum(3)); // UniformToFill
+    child->SetSlotValue(child->SlotOf("Width"), Value::Number(600));
+    child->SetSlotValue(child->SlotOf("Height"), Value::Number(600));
+    vbox->ForceLayout(Size{300, 300});
+    RecordingPaintContext rec3;
+    vbox->PaintTree(rec3, LightPalette());
+    CHECK(rec3.Text().find("fill -150.00 -150.00 600.00 600.00") != std::string::npos);
+}
+
+TEST("image: Stretch modes compute fit, fill, natural and cover destination rects") {
+    FakeImageService fake;
+    SetImageService(&fake);
+    DiagnosticBag bag;
+    Widget* img = MakeWidget("Image", "Source=\"photo.png\" Width=\"100\" Height=\"100\"", bag,
+                             Size{100, 100});
+    SetImageService(nullptr);
+    CHECK(img != nullptr);
+    if (!img) return;
+    struct Case { int stretch; const char* expected; };
+    const Case cases[] = {
+        {0, "bitmap 0.00 25.00 100.00 50.00 20x10"},     // Uniform
+        {1, "bitmap 0.00 0.00 100.00 100.00 20x10"},     // Fill
+        {2, "bitmap 40.00 45.00 20.00 10.00 20x10"},     // None
+        {3, "bitmap -50.00 0.00 200.00 100.00 20x10"},   // UniformToFill
+    };
+    for (const auto& c : cases) {
+        img->SetSlotValue(img->SlotOf("Stretch"), Value::Enum(c.stretch));
+        RecordingPaintContext rec;
+        img->OnPaint(rec, MakePalette(ThemeKind::Light));
+        CHECK(rec.Text().find(c.expected) != std::string::npos);
+    }
+}
+
+TEST("textblock: final Arrange narrower than Measure re-wraps lines") {
+    DiagnosticBag bag;
+    auto doc = Compile(
+        "<Page><TextBlock x:Name=\"t\" TextWrapping=\"Wrap\" FontSize=\"12\" "
+        "Text=\"alpha beta gamma delta epsilon zeta eta theta iota kappa lambda\"/></Page>",
+        bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    Widget* t = root->FindByName("t");
+    CHECK(t != nullptr);
+    if (!t) return;
+    t->Measure(Size{600, kUnboundedMeasure});
+    t->Arrange(Rect{0, 0, 600, 200});
+    RecordingPaintContext recWide;
+    t->PaintTree(recWide, LightPalette());
+    auto countTextOps = [](const std::string& s) {
+        size_t n = 0;
+        for (size_t p = 0; (p = s.find("text ", p)) != std::string::npos; p += 5) ++n;
+        return n;
+    };
+    const size_t wideCount = countTextOps(recWide.Text());
+    t->Arrange(Rect{0, 0, 120, 200});
+    RecordingPaintContext recNarrow;
+    t->PaintTree(recNarrow, LightPalette());
+    CHECK(countTextOps(recNarrow.Text()) > wideCount);
+}
+
+TEST("waml: Grid track literal typos are compile errors, decimals and stars pass") {
+    DiagnosticBag bad;
+    auto badDoc = CompileWaml(
+        "<Page><Grid RowDefinitions=\"Aotu,1*\"><Border/></Grid></Page>",
+        ParseOptions{"badgrid.waml"}, bad);
+    CHECK(bad.HasErrors());
+    CHECK(badDoc == nullptr);
+
+    DiagnosticBag good;
+    auto goodDoc = CompileWaml(
+        "<Page><Grid ColumnDefinitions=\"1.5*, 2*, Auto, 40\" RowDefinitions=\"auto *\">"
+        "<Border/></Grid></Page>",
+        ParseOptions{"goodgrid.waml"}, good);
+    CHECK(goodDoc != nullptr);
+    CHECK(!good.HasErrors());
+}
+
+TEST("input: non-transparent panel Background owns empty-area hits, transparent passes") {
+    DiagnosticBag bag;
+    auto doc = Compile(
+        "<Page><StackPanel Spacing=\"0\">"
+        "<Grid x:Name=\"painted\" Background=\"Accent\" Height=\"60\">"
+        "<Border Width=\"10\" Height=\"10\" Background=\"CardBackground\"/>"
+        "</Grid>"
+        "<Grid x:Name=\"clear\" Height=\"60\">"
+        "<Border Width=\"10\" Height=\"10\" Background=\"CardBackground\"/>"
+        "</Grid></StackPanel></Page>",
+        bag);
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    WidgetPtr root = doc->Instantiate(&g_fakeText);
+    root->ForceLayout(Size{200, 120});
+    Widget* painted = root->FindByName("painted");
+    Widget* clear = root->FindByName("clear");
+    CHECK(painted != nullptr);
+    CHECK(clear != nullptr);
+    if (!painted || !clear) return;
+    // Hit inside painted Grid but outside the 10x10 child.
+    CHECK(root->HitTest(Point{50, 40}) == painted);
+    // Transparent Grid passes through, caught by Page's painted AppBackground
+    // (and NOT claimed by the transparent Grid itself).
+    CHECK(root->HitTest(Point{50, 100}) == root.get());
+}
+
+TEST("waml: case-insensitive enum, Width Auto, negative Padding and Canvas Right") {
+    DiagnosticBag bag;
+    auto doc = Compile(
+        "<Page><StackPanel Orientation=\"horizontal\">"
+        "<Border Width=\"Auto\" Padding=\"4\" Margin=\"-2\"/></StackPanel></Page>",
+        bag);
+    CHECK(doc != nullptr);
+    CHECK(!bag.HasErrors());
+    if (doc) {
+        WidgetPtr root = doc->Instantiate(&g_fakeText);
+        Widget* sp = root->ChildAt(0);
+        CHECK(sp != nullptr);
+        if (sp) CHECK(sp->Get<int>(sp->SlotOf("Orientation")) == 1);
+        Widget* b = sp ? sp->ChildAt(0) : nullptr;
+        CHECK(b != nullptr);
+        if (b) CHECK(b->Get<float>(b->SlotOf("Width")) == 0.0f);
+    }
+
+    DiagnosticBag negPad;
+    auto pdoc = CompileWaml("<Page><Border Padding=\"-4\"/></Page>",
+                            ParseOptions{"negpad.waml"}, negPad);
+    CHECK(negPad.HasErrors());
+    CHECK(pdoc == nullptr);
+
+    DiagnosticBag badOpacity;
+    auto odoc = CompileWaml("<Page><Border Opacity=\"Auto\"/></Page>",
+                            ParseOptions{"badop.waml"}, badOpacity);
+    CHECK(badOpacity.HasErrors());
+    CHECK(odoc == nullptr);
+
+    DiagnosticBag cBag;
+    auto cdoc = Compile(
+        "<Page><Canvas Height=\"200\">"
+        "<Border x:Name=\"stretchy\" Canvas.Left=\"20\" Canvas.Right=\"30\" Height=\"40\"/>"
+        "<Border x:Name=\"rightOnly\" Width=\"50\" Height=\"20\" Canvas.Right=\"10\"/>"
+        "</Canvas></Page>",
+        cBag);
+    CHECK(cdoc != nullptr);
+    if (!cdoc) return;
+    WidgetPtr croot = cdoc->Instantiate(&g_fakeText);
+    croot->ForceLayout(Size{200, 200});
+    Widget* s = croot->FindByName("stretchy");
+    Widget* r = croot->FindByName("rightOnly");
+    CHECK(s != nullptr);
+    CHECK(r != nullptr);
+    if (!s || !r) return;
+    CHECK_NEAR(s->Bounds().x, 20.0, 0.01);
+    CHECK_NEAR(s->Bounds().w, 150.0, 0.01);
+    CHECK_NEAR(r->Bounds().x, 140.0, 0.01);
+    CHECK_NEAR(r->Bounds().w, 50.0, 0.01);
 }
 
 int main(int argc, char** argv) {
